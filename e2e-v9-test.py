@@ -7,6 +7,35 @@ Prints one line per check and saves e2e-v9-results.json."""
 import functools, http.server, json, os, shutil, socketserver, sys, threading, traceback
 from playwright.sync_api import sync_playwright
 
+# 0.9.3: the app asks its questions in its own sheet instead of the browser's confirm() window (iOS may not
+# show that window). Like the dialog handler before, this test helper answers every question «yes» (or «no»
+# for texts listed with ask_dismiss) and records its text, so the older flows run unchanged. Tests of the
+# sheet itself set window.__askManual = true and press its buttons.
+ASK_SHIM = """(() => {
+  const S = window.sessionStorage;
+  const get = k => { try { return JSON.parse(S.getItem(k) || '[]'); } catch (e) { return []; } };
+  const put = (k, v) => { try { S.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } };
+  const answer = () => {
+    if (window.__askManual) return;
+    const ok = document.querySelector('#sheet-root [data-action="confirm.ok"]');
+    if (!ok || ok.__answered) return;
+    ok.__answered = true;
+    const box = document.querySelector('#sheet-root .asktext');
+    const text = box ? box.textContent : '';
+    put('__asked', get('__asked').concat([text]));
+    const rules = get('__askDismiss');
+    const i = rules.findIndex(r => text.includes(r.has));
+    if (i >= 0 && rules[i].once) { rules.splice(i, 1); put('__askDismiss', rules); }
+    (i >= 0 ? document.querySelector('#sheet-root [data-action="confirm.cancel"]') : ok).click();
+  };
+  new MutationObserver(answer).observe(document, { childList: true, subtree: true });
+})();"""
+def asked(page):
+    try: return page.evaluate("JSON.parse(sessionStorage.getItem('__asked') || '[]')")
+    except Exception: return []
+def ask_dismiss(page, *texts, once=False):
+    page.evaluate("r => sessionStorage.setItem('__askDismiss', JSON.stringify(r))", [{'has': x, 'once': once} for x in texts])
+
 SRC, OUT = sys.argv[1], sys.argv[2]
 os.makedirs(OUT, exist_ok=True)
 SITE = os.path.join(OUT, 'site')
@@ -81,6 +110,10 @@ STR = {
 
 with sync_playwright() as p:
     browser = p.chromium.launch()
+    _plain_context = browser.new_context
+    def _context_with_ask(*a, **k):
+        c = _plain_context(*a, **k); c.add_init_script(ASK_SHIM); return c
+    browser.new_context = _context_with_ask
 
     def new_ctx(lang='ru', theme=None):
         c = browser.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True,
@@ -92,12 +125,12 @@ with sync_playwright() as p:
             self.lang = lang
             self.ctx = new_ctx(lang)
             self.pg = self.ctx.new_page()
-            self.errors, self.dialogs, self.requests = [], [], []
+            self.errors, self._dialogs, self.requests = [], [], []
             self.pg.on('pageerror', lambda e: self.errors.append(str(e)))
             self.pg.on('console', lambda m: self.errors.append('console: ' + m.text) if m.type == 'error' else None)
             self.pg.on('request', lambda r: self.requests.append(r.url))
             def on_dialog(d):
-                self.dialogs.append(d.message); d.accept()
+                self._dialogs.append(d.message); d.accept()
             self.pg.on('dialog', on_dialog)
             self.when = when
             self.pg.clock.set_fixed_time(when)
@@ -113,6 +146,9 @@ with sync_playwright() as p:
             if data is None:
                 self.pg.click('[data-action="onboarding.skip"]')
                 self.pg.wait_for_selector('nav#nav button')
+        @property
+        def dialogs(self):
+            return self._dialogs + asked(self.pg)
         def at(self, iso):
             self.when = iso
             self.pg.clock.set_fixed_time(iso)
@@ -455,6 +491,144 @@ with sync_playwright() as p:
         rows().nth(1).locator('.ttext').click(); s.wait_sheet()
         check(L + 'Тап по шагу открывает его окно (с «Выше / Ниже»)', pg.locator('#sheet-root [data-action="step.move"]').count() >= 1)
         s.close_sheet()
+        check(L + 'Нет ошибок страницы', not s.errors, str(s.errors[:2]))
+        s.close()
+
+    # =============================================================== 0.9.3: questions in the app's own sheet
+    def wt(i, title, who=None):
+        return {"id": i, "title": title, "from": who, "followUp": None, "note": "", "resolved": False, "resolvedAt": None, "taskId": None,
+                "createdAt": NOWISO, "updatedAt": NOWISO, "deletedAt": None}
+    def ask_text(pg):
+        return pg.inner_text('#sheet-root .sheet') if pg.locator('#sheet-root .sheet-ask').count() else ''
+
+    @flow('ru')
+    def ask_sheet_flow(lang):
+        L = '[ru] '
+        s = Session(lang, data=d9(tasks=[task('t1', 'Купить хлеб', 'day', '2026-10-09'), task('t2', 'Позвонить в банк', 'day', '2026-10-09')])); pg = s.pg
+        pg.evaluate('window.__askManual = true')
+        s.open_title('Купить хлеб')
+        pg.fill('#sheet-root textarea[name=title]', 'Купить хлеб и молоко')
+        pg.click('#sheet-root [data-action="task.delete"]'); pg.wait_for_timeout(60)
+        txt = ask_text(pg)
+        check(L + '«Удалить»: вопрос открывается в окне приложения, а не в окне телефона', 'Удалить?' in txt and 'Восстановить можно' in txt and not s._dialogs, txt[:80])
+        check(L + 'Кнопка «Удалить» красная, есть «Отмена»', 'danger' in (pg.get_attribute('#sheet-root [data-action="confirm.ok"]', 'class') or '') and pg.locator('#sheet-root [data-action="confirm.cancel"]').count() == 1)
+        pg.click('#sheet-root [data-action="confirm.cancel"]'); pg.wait_for_timeout(60)
+        check(L + '«Отмена»: снова окно задачи, набранное название не пропало', pg.locator('#sheet-root form[data-form="task.edit"]').count() == 1 and pg.input_value('#sheet-root textarea[name=title]') == 'Купить хлеб и молоко')
+        check(L + '«Отмена»: ничего не удалено', len(s.tasks('Купить хлеб')) == 1 and not s.tasks('Купить хлеб')[0]['deletedAt'])
+        pg.click('#sheet-root [data-action="task.delete"]'); pg.wait_for_timeout(60)
+        pg.click('#sheet-root .sheet-head [data-action="sheet.close"]'); pg.wait_for_timeout(60)
+        check(L + '✕ в вопросе — тоже отмена, назад к задаче', pg.locator('#sheet-root form[data-form="task.edit"]').count() == 1)
+        pg.click('#sheet-root [data-action="task.delete"]'); pg.wait_for_timeout(60)
+        pg.keyboard.press('Escape'); pg.wait_for_timeout(60)
+        check(L + 'Esc — отмена', pg.locator('#sheet-root form[data-form="task.edit"]').count() == 1)
+        pg.click('#sheet-root [data-action="task.delete"]'); pg.wait_for_timeout(60)
+        pg.mouse.click(195, 40); pg.wait_for_timeout(60)
+        check(L + 'Тап по затемнению — отмена', pg.locator('#sheet-root form[data-form="task.edit"]').count() == 1)
+        pg.click('#sheet-root [data-action="task.delete"]'); pg.wait_for_timeout(60)
+        pg.click('#sheet-root [data-action="confirm.ok"]'); pg.wait_for_timeout(80)
+        check(L + '«Удалить» в вопросе: задача удалена, окно закрыто', s.no_sheet() and not s.tasks('Купить хлеб и молоко') and not s.tasks('Купить хлеб') and any(t['deletedAt'] for t in s.doc()['tasks'] if t['id'] == 't1'))
+        check(L + 'После удаления можно отменить', pg.locator('#undo [data-action="undo.run"]').count() == 1 and 'Отменить' in pg.inner_text('#undo'))
+        # the owner's report: «Завершить день» did nothing on the iPhone
+        s.pg.click('#more-btn'); s.wait_sheet()
+        pg.locator('#sheet-root .menuitem', has_text='Завершить день').click(); pg.wait_for_timeout(60)
+        txt = ask_text(pg)
+        check(L + '«Завершить день»: вопрос в окне приложения называет оба дня', 'Завершить «пт, 9 окт»' in txt and 'сб, 10 окт' in txt, txt[:120])
+        pg.screenshot(path=os.path.join(SHOTS, 'v93-ask-finish.png'))
+        pg.click('#sheet-root [data-action="confirm.cancel"]'); pg.wait_for_timeout(60)
+        check(L + '«Отмена»: день не завершён, окна нет', s.no_sheet() and pg.inner_text('header h1') == 'Пятница' and 'dayFinishedThrough' not in s.device())
+        s.pg.click('#more-btn'); s.wait_sheet()
+        pg.locator('#sheet-root .menuitem', has_text='Завершить день').click(); pg.wait_for_timeout(60)
+        pg.click('#sheet-root [data-action="confirm.ok"]'); pg.wait_for_timeout(80)
+        check(L + '«Завершить день» → «Сегодня» стала субботой', pg.inner_text('header h1') == 'Суббота' and s.device().get('dayFinishedThrough') == '2026-10-09')
+        s.pg.click('#more-btn'); s.wait_sheet()
+        check(L + 'В меню теперь «Вернуть»', pg.locator('#sheet-root [data-action="day.undoFinish"]').count() == 1)
+        pg.click('#sheet-root [data-action="day.undoFinish"]'); pg.wait_for_timeout(60)
+        check(L + '«Вернуть» — снова пятница', pg.inner_text('header h1') == 'Пятница')
+        # contrast of the question in both themes
+        for theme in ('dark', 'light'):
+            pg.evaluate("m => { localStorage.setItem('organizer:appearance', m); }", theme); s.reload(); pg.evaluate('window.__askManual = true')
+            s.open_title('Позвонить в банк'); pg.click('#sheet-root [data-action="task.delete"]'); pg.wait_for_timeout(300)
+            bad = pg.evaluate(CONTRAST_JS)
+            check(L + f'Вопрос читается ({theme}): контраст не ниже 4.5', not bad, '; '.join(bad[:3]))
+            pg.screenshot(path=os.path.join(SHOTS, f'v93-ask-delete-{theme}.png'))
+            pg.click('#sheet-root [data-action="confirm.cancel"]'); s.close_sheet()
+        check(L + 'Ни одного окна телефона (confirm) за всё время', not s._dialogs, str(s._dialogs[:1]))
+        check(L + 'Нет ошибок страницы', not s.errors, str(s.errors[:2]))
+        s.close()
+
+    # =============================================================== 0.9.3: the name in full width
+    @flow('ru')
+    def title_field_flow(lang):
+        L = '[ru] '
+        long = 'Инфа только после СР — уточнить у куратора, какие главы нужны к семинару и что сдавать письменно'
+        st = lambda i, tt: {"id": i, "title": tt, "done": False, "createdAt": NOWISO, "updatedAt": NOWISO, "deletedAt": None}
+        goal = {"id": "g1", "title": "Раскопки агоры", "note": "", "steps": [st('a', 'Написать письмо')], "pausedAt": None, "doneAt": None, "createdAt": NOWISO, "updatedAt": NOWISO, "deletedAt": None}
+        lst = {"id": "l1", "name": "Поездка", "items": [{"id": "i1", "title": "Зарядка", "done": False, "category": None, "createdAt": NOWISO, "updatedAt": NOWISO, "deletedAt": None}],
+               "categories": [], "templateId": None, "createdAt": NOWISO, "updatedAt": NOWISO, "deletedAt": None}
+        s = Session(lang, data=d9(tasks=[task('t1', long, 'day', '2026-10-09')], events=[event('e1', 'Семинар по археологии', '2026-10-09T15:00')], goals=[goal], lists=[lst], waiting=[wt('w1', 'Ответ по курсовой', 'Маша')])); pg = s.pg
+        s.open_title('Инфа только')
+        geo = pg.evaluate("""() => { const ta = document.querySelector('#sheet-root textarea[name=title]'); const lab = ta.closest('label').querySelector('span');
+            const body = document.querySelector('#sheet-root .sheet-body'); const r = ta.getBoundingClientRect(), l = lab.getBoundingClientRect(), b = body.getBoundingClientRect();
+            return { w: r.width, bw: b.width, below: r.top >= l.bottom - 1, sh: ta.scrollHeight, ch: ta.clientHeight, sw: ta.scrollWidth, cw: ta.clientWidth, lines: Math.round(ta.clientHeight / parseFloat(getComputedStyle(ta).lineHeight)) }; }""")
+        check(L + 'Название — во всю ширину окна, подпись над ним', geo['w'] >= geo['bw'] * 0.9 and geo['below'], str(geo))
+        check(L + 'Длинное название видно целиком: переносится, без прокрутки', geo['sh'] <= geo['ch'] + 1 and geo['sw'] <= geo['cw'] + 1 and geo['lines'] >= 2, str(geo))
+        pg.screenshot(path=os.path.join(SHOTS, 'v93-title-wide.png'))
+        ta = '#sheet-root textarea[name=title]'
+        pg.fill(ta, 'Первая строка\nвторая строка')
+        check(L + 'Перенос строки при вставке становится пробелом', pg.input_value(ta) == 'Первая строка вторая строка', pg.input_value(ta))
+        pg.focus(ta); pg.keyboard.press('Enter'); pg.wait_for_timeout(80)
+        check(L + 'Enter сохраняет, как раньше', s.no_sheet() and s.doc()['tasks'][0]['title'] == 'Первая строка вторая строка')
+        s.open_title('Первая строка')
+        pg.fill(ta, 'Коротко'); h1 = pg.evaluate(f"document.querySelector('{ta}').offsetHeight")
+        pg.fill(ta, long + ' ' + long); h2 = pg.evaluate(f"document.querySelector('{ta}').offsetHeight")
+        check(L + 'Поле растёт вместе с текстом', h2 > h1 * 1.8, f'{h1} → {h2}')
+        s.close_sheet()
+        # the same box in the other editors
+        s.tab('calendar'); open_event(s, '2026-10-09', 'Семинар')
+        pg.locator('#sheet-root [data-action="edit.open"]').first.click(); s.wait_sheet()
+        check(L + 'Событие: название во всю ширину', pg.locator('#sheet-root .field.wide textarea[name=title]').count() == 1)
+        s.close_sheet(); s.tab('today')
+        pg.locator('#waiting-section .wrow .ttext').first.click(); s.wait_sheet()
+        check(L + '«Ожидаю»: название во всю ширину', pg.locator('#sheet-root .field.wide textarea[name=title]').count() == 1)
+        s.close_sheet(); s.tab('lists'); pg.locator('#main .indexrow', has_text='Поездка').first.click(); pg.wait_for_timeout(60)
+        pg.locator('#main .row', has_text='Зарядка').locator('.ttext').first.click(); s.wait_sheet()
+        check(L + 'Пункт списка: название во всю ширину', pg.locator('#sheet-root .field.wide textarea[name=title]').count() == 1)
+        s.close_sheet(); s.tab('goals'); pg.locator('#main .goalrow', has_text='Раскопки').click(); pg.wait_for_timeout(60)
+        pg.locator('#main .gsrow .ttext').first.click(); s.wait_sheet()
+        check(L + 'Шаг цели: название во всю ширину', pg.locator('#sheet-root .field.wide textarea[name=title]').count() == 1)
+        pg.fill(ta, 'Написать письмо куратору'); pg.focus(ta); pg.keyboard.press('Enter'); pg.wait_for_timeout(80)
+        check(L + 'Шаг: Enter сохраняет', s.doc()['goals'][0]['steps'][0]['title'] == 'Написать письмо куратору')
+        check(L + 'Нет ошибок страницы', not s.errors, str(s.errors[:2]))
+        s.close()
+
+    # =============================================================== 0.9.3: waiting, by person
+    @flow('ru')
+    def waiting_people_flow(lang):
+        L = '[ru] '
+        items = [wt('w1', 'Ответ по курсовой', 'Маша'), wt('w2', 'Книга Хоккера', 'Петя'), wt('w3', 'Фото с раскопа', 'маша '), wt('w4', 'Пароль от вай-фая'), wt('w5', 'Деньги за билеты', 'Маша')]
+        s = Session(lang, data=d9(waiting=items)); pg = s.pg
+        sec = '#waiting-section'
+        heads = pg.locator(f'{sec} .fold.who .foldhead').all_inner_texts()
+        check(L + 'Три записи от Маши — вместе под её именем (регистр и пробелы не мешают)', [h.split('\n')[0].strip() for h in heads] == ['Маша 3'] or heads == ['Маша 3'] or (len(heads) == 1 and 'Маша' in heads[0] and '3' in heads[0]), str(heads))
+        under = pg.locator(f'{sec} .fold.who .wrow .title').all_inner_texts()
+        check(L + 'Под именем — её записи', under == ['Ответ по курсовой', 'Фото с раскопа', 'Деньги за билеты'], str(under))
+        check(L + 'Под именем «от Маша» не повторяется', 'от Маша' not in pg.inner_text(f'{sec} .fold.who'))
+        check(L + 'Один человек с одной записью — как раньше, с «от …»', 'от Петя' in pg.inner_text(sec) and pg.locator(f'{sec} .fold.who', has_text='Петя').count() == 0)
+        check(L + 'Запись без человека — на месте', 'Пароль от вай-фая' in pg.inner_text(sec))
+        pg.locator(f'{sec} .fold.who .foldhead').click(); pg.wait_for_timeout(60)
+        check(L + 'Группу можно свернуть', pg.locator(f'{sec} .fold.who .foldbody').is_hidden())
+        pg.locator(f'{sec} .fold.who .foldhead').click(); pg.wait_for_timeout(60)
+        check(L + '…и развернуть', pg.locator(f'{sec} .fold.who .foldbody').is_visible())
+        pg.screenshot(path=os.path.join(SHOTS, 'v93-waiting-people.png'), full_page=True)
+        check(L + 'Данные не менялись', [w['from'] for w in s.doc()['waiting']] == ['Маша', 'Петя', 'маша ', None, 'Маша'])
+        pg.click(f'{sec} [data-action="wait.new"]'); s.wait_sheet()
+        opts = pg.locator('#sheet-root datalist#wait-people option').evaluate_all('os => os.map(o => o.value)')
+        check(L + 'При вводе «от кого» подсказываются уже знакомые имена, каждое один раз', sorted(opts) == ['Маша', 'Петя'], str(opts))
+        check(L + 'Поле «от кого» связано с подсказками', pg.get_attribute('#sheet-root input[name=from]', 'list') == 'wait-people')
+        pg.fill('#sheet-root textarea[name=title]', 'Вернуть зарядку'); pg.fill('#sheet-root input[name=from]', 'Петя')
+        pg.click('#sheet-root form[data-form="wait.add"] button[type=submit]'); pg.wait_for_timeout(80)
+        heads = [h.replace('\n', ' ') for h in pg.locator(f'{sec} .fold.who .foldhead').all_inner_texts()]
+        check(L + 'Вторая запись от Пети — появилась его группа', any('Петя' in h and '2' in h for h in heads), str(heads))
         check(L + 'Нет ошибок страницы', not s.errors, str(s.errors[:2]))
         s.close()
 

@@ -7,6 +7,35 @@ Prints one line per check and saves e2e-v7-results.json."""
 import functools, http.server, json, os, shutil, socketserver, sys, threading, traceback
 from playwright.sync_api import sync_playwright
 
+# 0.9.3: the app asks its questions in its own sheet instead of the browser's confirm() window (iOS may not
+# show that window). Like the dialog handler before, this test helper answers every question «yes» (or «no»
+# for texts listed with ask_dismiss) and records its text, so the older flows run unchanged. Tests of the
+# sheet itself set window.__askManual = true and press its buttons.
+ASK_SHIM = """(() => {
+  const S = window.sessionStorage;
+  const get = k => { try { return JSON.parse(S.getItem(k) || '[]'); } catch (e) { return []; } };
+  const put = (k, v) => { try { S.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } };
+  const answer = () => {
+    if (window.__askManual) return;
+    const ok = document.querySelector('#sheet-root [data-action="confirm.ok"]');
+    if (!ok || ok.__answered) return;
+    ok.__answered = true;
+    const box = document.querySelector('#sheet-root .asktext');
+    const text = box ? box.textContent : '';
+    put('__asked', get('__asked').concat([text]));
+    const rules = get('__askDismiss');
+    const i = rules.findIndex(r => text.includes(r.has));
+    if (i >= 0 && rules[i].once) { rules.splice(i, 1); put('__askDismiss', rules); }
+    (i >= 0 ? document.querySelector('#sheet-root [data-action="confirm.cancel"]') : ok).click();
+  };
+  new MutationObserver(answer).observe(document, { childList: true, subtree: true });
+})();"""
+def asked(page):
+    try: return page.evaluate("JSON.parse(sessionStorage.getItem('__asked') || '[]')")
+    except Exception: return []
+def ask_dismiss(page, *texts, once=False):
+    page.evaluate("r => sessionStorage.setItem('__askDismiss', JSON.stringify(r))", [{'has': x, 'once': once} for x in texts])
+
 SRC, OUT = sys.argv[1], sys.argv[2]
 os.makedirs(OUT, exist_ok=True)
 SITE = os.path.join(OUT, 'site')
@@ -81,6 +110,10 @@ STR = {
 
 with sync_playwright() as p:
     browser = p.chromium.launch()
+    _plain_context = browser.new_context
+    def _context_with_ask(*a, **k):
+        c = _plain_context(*a, **k); c.add_init_script(ASK_SHIM); return c
+    browser.new_context = _context_with_ask
 
     def new_ctx(lang='ru', theme=None):
         c = browser.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True,
@@ -92,12 +125,12 @@ with sync_playwright() as p:
             self.lang = lang
             self.ctx = new_ctx(lang)
             self.pg = self.ctx.new_page()
-            self.errors, self.dialogs, self.requests = [], [], []
+            self.errors, self._dialogs, self.requests = [], [], []
             self.pg.on('pageerror', lambda e: self.errors.append(str(e)))
             self.pg.on('console', lambda m: self.errors.append('console: ' + m.text) if m.type == 'error' else None)
             self.pg.on('request', lambda r: self.requests.append(r.url))
             def on_dialog(d):
-                self.dialogs.append(d.message); d.accept()
+                self._dialogs.append(d.message); d.accept()
             self.pg.on('dialog', on_dialog)
             self.when = when
             self.pg.clock.set_fixed_time(when)
@@ -113,6 +146,9 @@ with sync_playwright() as p:
             if data is None:
                 self.pg.click('[data-action="onboarding.skip"]')
                 self.pg.wait_for_selector('nav#nav button')
+        @property
+        def dialogs(self):
+            return self._dialogs + asked(self.pg)
         def at(self, iso):
             self.when = iso
             self.pg.clock.set_fixed_time(iso)
@@ -238,7 +274,7 @@ with sync_playwright() as p:
         check(L + 'Шестерёнка на месте', pg.is_visible('#more-btn') and pg.get_attribute('#more-btn', 'data-action') == 'menu.app')
         check(L + '«＋» на экране целей: «Новая цель»', pg.get_attribute('#fab', 'aria-label') == S['newGoal'])
         s.fab()
-        pg.fill('#sheet-root input[name=title]', 'Записать аудиокнигу')
+        pg.fill('#sheet-root [name=title]', 'Записать аудиокнигу')
         pg.fill('#sheet-root textarea[name=steps]', 'Сделать тестовое задание\nЗаписать пробную главу\n\n  Отправить  ')
         pg.click('#sheet-root form[data-form="goal.add"] button[type=submit]')
         pg.wait_for_selector('#main .gsrow')
@@ -278,7 +314,7 @@ with sync_playwright() as p:
         pg.click('#sheet-root [data-action="step.move"][data-dir="-1"]'); pg.wait_for_timeout(60)
         check(L + '«Выше» возвращает его', step_titles(pg)[3:] == ['Найти студию', 'Подписать договор'])
         s.close_sheet()
-        s.open_title('Отправить'); pg.fill('#sheet-root input[name=title]', 'Отправить в издательство')
+        s.open_title('Отправить'); pg.fill('#sheet-root [name=title]', 'Отправить в издательство')
         pg.click('#sheet-root form[data-form="step.edit"] button[type=submit]'); pg.wait_for_timeout(60)
         check(L + 'Шаг переименован', 'Отправить в издательство' in step_titles(pg))
         s.open_title('Подписать договор'); pg.click('#sheet-root [data-action="step.delete"]'); pg.wait_for_timeout(80)

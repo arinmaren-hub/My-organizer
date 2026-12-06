@@ -5,16 +5,16 @@
 
 import { esc } from './util.js';
 import { t } from './i18n.js';
-import { openWaiting, resolvedWaiting, waitingDue } from './selectors.js';
+import { openWaiting, resolvedWaiting, waitingDue, personKey } from './selectors.js';
 import { empty, moreButton, foldBlock } from './components.js';
 import { dateKey } from './dates.js';
 import { ICONS } from './icons.js';
 
 const sinceDay = w => dateKey(new Date(w.createdAt));
 
-function row(w, today) {
+function row(w, today, { underName = false } = {}) {
   const meta = [];
-  if (w.from) meta.push(t('wait.fromWho', { who: w.from }));
+  if (w.from && !underName) meta.push(t('wait.fromWho', { who: w.from }));
   if (w.followUp) meta.push(t('wait.followUpOn', { day: { $day: w.followUp } }));
   else meta.push(t('wait.since', { day: { $day: sinceDay(w) } }));
   const due = !w.resolved && w.followUp && w.followUp <= today;
@@ -46,13 +46,34 @@ export function renderWaitingDue(doc, today) {
     }).join('')}</section>`;
 }
 
+// 0.9.3: when several open items wait for the same person, they are shown together under the name
+// (a fold, open by default). Items from people with one item, and items without a name, stay as they were.
+function openRows(open, today) {
+  const by = new Map();
+  for (const w of open) {
+    const k = personKey(w.from);
+    if (k) by.set(k, [...(by.get(k) || []), w]);
+  }
+  const shown = new Set();
+  let h = '';
+  for (const w of open) {
+    const k = personKey(w.from);
+    const group = k ? by.get(k) : null;
+    if (!group || group.length < 2) { h += row(w, today); continue; }
+    if (shown.has(k)) continue;
+    shown.add(k);
+    h += foldBlock(`who:${k}`, String(w.from).trim(), group.map(x => row(x, today, { underName: true })).join(''), { count: String(group.length), defaultOpen: true, cls: 'who' });
+  }
+  return h;
+}
+
 // The section at the very bottom of Home.
 export function renderWaitingSection(doc, today) {
   const open = openWaiting(doc), done = resolvedWaiting(doc);
   return `<section class="waiting" id="waiting-section">
     <div class="sechead"><h2 class="grow">${esc(t('wait.title'))}${open.length ? ` <span class="count">${open.length}</span>` : ''}</h2>
       <button type="button" class="icon-btn" data-action="wait.new" aria-label="${esc(t('wait.add'))}">${ICONS.plus}</button></div>
-    ${open.length ? open.map(w => row(w, today)).join('') : empty(t('wait.empty'))}
+    ${open.length ? openRows(open, today) : empty(t('wait.empty'))}
     ${done.length ? foldBlock('waitDone', t('wait.resolvedShort'), done.map(w => row(w, today)).join(''), { count: String(done.length) }) : ''}
   </section>`;
 }

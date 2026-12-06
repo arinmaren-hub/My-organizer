@@ -271,11 +271,12 @@ function render() {
   if (sh !== lastSheetHtml) { $('#sheet-root').innerHTML = sh; lastSheetHtml = sh; }
   document.body.classList.toggle('sheet-open', !!sh);
   restoreTyping(typing);
+  growTitles();
   applyHighlight();
   syncUndo();
   if (ui.refocus) {
     const f = document.querySelector(ui.refocus);
-    const input = f && f.querySelector('input[name="title"], textarea[name="text"]');
+    const input = f && f.querySelector('input[name="title"], textarea[name="title"], textarea[name="text"]');
     if (input) input.focus();
     ui.refocus = null;
   }
@@ -359,50 +360,70 @@ async function importFile(input) {
 // Every import is confirmed; a backup from a different organizer that would
 // replace existing data is confirmed a second time (SECURITY.md).
 function applyImport() {
-  if (!ui.importPreview) return;
-  if (!confirm(t('confirm.import'))) return;
+  const preview = ui.importPreview;
+  if (!preview) return;
   const opts = {};
-  let res = store.applyImport(ui.importPreview, opts);
-  if (res.needForeignConfirm) {
-    if (!confirm(t('confirm.importForeign'))) return;
-    opts.foreignConfirmed = true;
-    res = store.applyImport(ui.importPreview, opts);
-  }
-  if (res.needDropConfirm) {
-    if (!confirm(t('confirm.dropRollback', { at: { $stamp: res.dropAt } }))) return;
-    opts.dropConfirmed = true;
-    res = store.applyImport(ui.importPreview, opts);
-  }
-  if (res.needForce) {
-    if (!confirm(t('confirm.importForce'))) return;
-    opts.force = true;
-    res = store.applyImport(ui.importPreview, opts);
-  }
-  if (res.ok) { ui.importPreview = null; ui.importError = ''; }
-  else if (res.error) ui.importError = res.error;
-  render();
+  const how = { title: t('ask.importTitle'), ok: t('ask.continue') };
+  // each answer runs the import again with what has been confirmed so far
+  const step = () => {
+    const res = store.applyImport(preview, opts);
+    if (res.needForeignConfirm) return ask(t('confirm.importForeign'), () => { opts.foreignConfirmed = true; step(); }, how);
+    if (res.needDropConfirm) return ask(t('confirm.dropRollback', { at: { $stamp: res.dropAt } }), () => { opts.dropConfirmed = true; step(); }, how);
+    if (res.needForce) return ask(t('confirm.importForce'), () => { opts.force = true; step(); }, how);
+    if (res.ok) { ui.importPreview = null; ui.importError = ''; }
+    else if (res.error) ui.importError = res.error;
+    render();
+  };
+  ask(t('confirm.import'), step, how);
 }
 
 function restoreSnapshot(id) {
-  if (!confirm(t('confirm.restore'))) return;
   const opts = {};
-  let res = store.restoreSnapshot(id, opts);
-  if (res.needDropConfirm) {
-    if (!confirm(t('confirm.dropRollback', { at: { $stamp: res.dropAt } }))) return;
-    opts.dropConfirmed = true;
-    res = store.restoreSnapshot(id, opts);
-  }
-  if (res.needForce) {
-    if (!confirm(t('confirm.restoreForce'))) return;
-    opts.force = true;
-    res = store.restoreSnapshot(id, opts);
-  }
-  if (!res.ok && res.error && !res.noticed) store.notify('error', 'notice.restoreFailedShort', { reason: res.error });
+  const how = { title: t('ask.restoreTitle'), ok: t('ask.continue') };
+  const step = () => {
+    const res = store.restoreSnapshot(id, opts);
+    if (res.needDropConfirm) return ask(t('confirm.dropRollback', { at: { $stamp: res.dropAt } }), () => { opts.dropConfirmed = true; step(); }, how);
+    if (res.needForce) return ask(t('confirm.restoreForce'), () => { opts.force = true; step(); }, how);
+    if (!res.ok && res.error && !res.noticed) store.notify('error', 'notice.restoreFailedShort', { reason: res.error });
+  };
+  ask(t('confirm.restore'), step, how);
 }
 
-const confirmDelete = () => confirm(t('confirm.delete'));
+// ---------- questions in the app's own sheet (0.9.3) ----------
+// The browser's confirm() window is drawn by the phone, and iOS does not always show it: an app opened
+// from the Home Screen or inside another app's browser can get «Cancel» back without any window
+// (the owner's report: «Завершить день» did nothing). So every question is a sheet of the app.
+// «Отмена», ✕ and the dimmed area go back to the sheet the question came from, with what was typed there.
+// `run` gets the answer «yes»; returning false means nothing happened, and the earlier sheet comes back.
+let askRun = null;
+function ask(text, run, { title = '', ok = t('ask.continue'), danger = false, keep = false } = {}) {
+  const back = ui.sheet && ui.sheet.type !== 'confirm' ? ui.sheet : null;
+  askRun = run;
+  ui.sheet = { type: 'confirm', text, title, ok, danger, keep, back, typed: back ? sheetValues() : null };
+  render();
+  return true;
+}
+function askBack(s) {
+  ui.sheet = s.back;
+  render();
+  if (s.back) applySheetValues(s.typed);
+}
+function askAnswer(yes) {
+  const s = ui.sheet;
+  if (!s || s.type !== 'confirm') return;
+  const fn = askRun;
+  askRun = null;
+  if (!yes || !fn) { askBack(s); return; }
+  ui.sheet = null;
+  let r;
+  try { r = fn(); } catch (e) { if (!ui.sheet && s.back) askBack(s); throw e; }
+  if (!ui.sheet && s.back && (r === false || s.keep)) askBack(s);
+  else render();
+}
+
+const askDelete = run => ask(t('ask.deleteText'), run, { title: t('ask.deleteTitle'), ok: t('btn.delete'), danger: true });
 // items inside a list, template, inventory or event preparation are not shown under «Удалённые»: say so honestly
-const confirmDeleteItem = () => confirm(t('confirm.deleteItem'));
+const askDeleteItem = run => ask(t('ask.deleteItemText'), run, { title: t('ask.deleteItemTitle'), ok: t('ask.remove'), danger: true });
 
 // ---------- appearance ----------
 
@@ -442,9 +463,10 @@ function setLanguage(code) {
 function finishDay() {
   const day = store.naturalToday();
   const until = dayWindow(day, store.doc.settings.day.cutoff).end;
-  if (!confirm(t('confirm.finishDay', { day: { $day: day }, next: { $day: addDays(day, 1) }, until: { $dt: until } }))) return;
-  const res = store.finishDay();
-  if (!res.ok && !res.already) store.notify('warn', 'notice.finishNotSaved');
+  ask(t('confirm.finishDay', { day: { $day: day }, next: { $day: addDays(day, 1) }, until: { $dt: until } }), () => {
+    const res = store.finishDay();
+    if (!res.ok && !res.already) store.notify('warn', 'notice.finishNotSaved');
+  }, { title: t('day.finish'), ok: t('day.finish') });
 }
 
 const timeValues = f => ({ wake: val(f, 'wake'), bed: val(f, 'bed'), cutoff: val(f, 'cutoff') });
@@ -469,7 +491,10 @@ function focusSheetField() {
   if (f) { try { f.focus(); } catch { /* ignore */ } }
 }
 function openSheet(s) { ui.sheet = s; render(); focusSheetField(); }
-function closeSheet() { if (ui.sheet) { ui.sheet = null; render(); } }
+function closeSheet() {
+  if (ui.sheet && ui.sheet.type === 'confirm') { askAnswer(false); return; }
+  if (ui.sheet) { ui.sheet = null; render(); }
+}
 
 // Runs an action that was started from a sheet and closes the sheet when it worked.
 // `fn` returns false (or throws) when nothing happened: the sheet then stays.
@@ -488,6 +513,7 @@ function applySheetValues(saved) {
     if (!el || el.length !== undefined && !el.tagName) continue;
     if (v.type === 'checkbox' || v.type === 'radio') el.checked = v.checked; else el.value = v.value;
   }
+  growTitles();
 }
 
 function shut(fn) {
@@ -811,6 +837,22 @@ const CLICK = {
 
   // sheets and menus
   'sheet.close': () => closeSheet(),
+  'confirm.ok': () => askAnswer(true),
+  // task groups (0.10.0)
+  'tasks.by': el => { store.setDevice({ tasksBy: el.dataset.v === 'group' ? 'group' : 'date' }); render(); },
+  'group.newOpen': () => openSheet({ type: 'groupnew' }),
+  'group.addOpen': el => openSheet({ type: 'groupadd', id: el.dataset.id }),
+  'group.menu': el => openSheet({ type: 'groupmenu', id: el.dataset.id }),
+  'group.renameOpen': () => { if (ui.sheet) { ui.sheet = { ...ui.sheet, renaming: true }; render(); focusSheetField(); } },
+  'group.delete': el => {
+    const id = el.dataset.id;
+    const g = ((store.doc.settings.groups && store.doc.settings.groups.list) || []).find(x => x.id === id && !x.deletedAt);
+    if (!g) return;
+    const n = store.doc.tasks.filter(x => !x.deletedAt && x.groupId === id).length;
+    ask(t('groups.deleteText', { n }), () => { if (A.deleteGroup(store, id) === false) return false; store.notify('info', 'groups.deleted'); return true; },
+      { title: t('groups.deleteTitle', { name: g.title }), ok: t('btn.delete'), danger: true });
+  },
+  'confirm.cancel': () => askAnswer(false),
   'series.new': () => openSheet({ type: 'seriesnew' }),
   'sheet.move': el => openSheet({ type: 'move', id: el.dataset.id }),
   'sheet.rename': el => openSheet({ type: 'rename', coll: el.dataset.coll, id: el.dataset.id }),
@@ -832,11 +874,11 @@ const CLICK = {
   // tasks
   'task.move': el => shut(() => withTaskUndo(el.dataset.id, 'undo.moved', () => A.moveTask(store, el.dataset.id, el.dataset.kind))),
   'task.delete': el => (inLiveRule('tasks', el.dataset.id) ? openSheet({ type: 'delrepeat', coll: 'tasks', id: el.dataset.id })
-    : shut(() => confirmDelete() && withDeleteUndo('tasks', el.dataset.id, 'undo.taskDeleted', () => A.softDelete(store, 'tasks', el.dataset.id)))),
+    : askDelete(() => withDeleteUndo('tasks', el.dataset.id, 'undo.taskDeleted', () => A.softDelete(store, 'tasks', el.dataset.id)))),
   'task.duplicate': el => shut(() => A.duplicateTask(store, el.dataset.id)),
   'task.toWaiting': el => shut(() => A.taskToWaiting(store, el.dataset.id)),
   'event.delete': el => (inLiveRule('events', el.dataset.id) ? openSheet({ type: 'delrepeat', coll: 'events', id: el.dataset.id })
-    : shut(() => confirmDelete() && withDeleteUndo('events', el.dataset.id, 'undo.eventDeleted', () => A.softDelete(store, 'events', el.dataset.id)))),
+    : askDelete(() => withDeleteUndo('events', el.dataset.id, 'undo.eventDeleted', () => A.softDelete(store, 'events', el.dataset.id)))),
   // 0.9.0: deleting a repeating task or event — the choice itself is the confirmation
   'delrep.one': el => { const c = el.dataset.coll; shut(() => withDeleteUndo(c, el.dataset.id, c === 'events' ? 'undo.eventDeleted' : 'undo.taskDeleted', () => A.softDelete(store, c, el.dataset.id))); },
   'delrep.following': el => shut(() => {
@@ -844,12 +886,13 @@ const CLICK = {
     if (r) store.notify('info', r.whole ? 'delrep.doneAll' : 'delrep.done', { n: r.n });
     return r;
   }),
-  'project.delete': el => confirmDelete() && A.softDelete(store, 'projects', el.dataset.id),
+  'project.delete': el => ask(t('ask.deleteText'), () => A.softDelete(store, 'projects', el.dataset.id), { title: t('ask.deleteTitle'), ok: t('btn.delete'), danger: true, keep: true }),
   'qty.step': el => A.stepQuantity(store, el.dataset.id, Number(el.dataset.delta)),
   restore: el => {
     const clash = A.restoreConflicts(store.doc, el.dataset.collection, el.dataset.id);
-    if (clash.length && !confirm(t('confirm.restoreConverted', { title: clash[0].title, kind: t(`kind.${clash[0].collection}`) }))) return;
-    A.restoreDeleted(store, el.dataset.collection, el.dataset.id, { confirmed: clash.length > 0 });
+    const go = () => A.restoreDeleted(store, el.dataset.collection, el.dataset.id, { confirmed: clash.length > 0 });
+    if (!clash.length) return go();
+    ask(t('confirm.restoreConverted', { title: clash[0].title, kind: t(`kind.${clash[0].collection}`) }), go, { title: t('ask.restoreDeletedTitle'), ok: t('ask.restore') });
   },
   'notice.dismiss': el => store.dismissNotice(el.dataset.id),
   'save.retry': () => store.retrySave(),
@@ -862,7 +905,7 @@ const CLICK = {
   'snapshot.download': el => { const t = store.snapshotText(el.dataset.id); if (t) saveTextFile(t, `organizer-autocopy-${stampName(el.dataset.at)}.json`); },
   'rescue.download': el => { const r = store.rescueList()[Number(el.dataset.index)]; if (r) saveTextFile(String(r.raw), `organizer-damaged-${stampName(r.at)}.txt`); },
   'quarantine.download': () => saveTextFile(JSON.stringify(store.doc.quarantine, null, 2), `organizer-quarantine-${dateKey(new Date())}.json`),
-  'upgrade.continue': () => { if (confirm(t('confirm.continueUpgrade'))) store.continueUpgradeWithoutCopy(); },
+  'upgrade.continue': () => ask(t('confirm.continueUpgrade'), () => store.continueUpgradeWithoutCopy(), { title: t('ask.upgradeTitle') }),
   'blocked.download': () => { if (store.status.blockedRaw) saveTextFile(store.status.blockedRaw, `organizer-raw-${dateKey(new Date())}.txt`); },
   'update.apply': () => applyUpdate(),
   'safari.hide': () => { ui.hideSafariHint = true; render(); },
@@ -899,7 +942,7 @@ const CLICK = {
   review: el => shut(() => A.reviewTask(store, el.dataset.id, el.dataset.choice, '', el.dataset.part)),
   'review.all': el => {
     const list = ids(el);
-    if (list.length && confirm(t('confirm.allToTomorrow', { n: list.length }))) A.reviewManyToTomorrow(store, list, el.dataset.part);
+    if (list.length) ask(t('confirm.allToTomorrow', { n: list.length }), () => A.reviewManyToTomorrow(store, list, el.dataset.part), { title: t('ask.allTomorrowTitle'), ok: t('ask.move') });
   },
   'occ.confirm': el => A.confirmOccurrence(store, el.dataset.id, el.dataset.how),
   'evening.open': () => openEvening(false),
@@ -910,33 +953,34 @@ const CLICK = {
   'wait.reopen': el => shut(() => A.resolveWaiting(store, el.dataset.id, false)),
   'wait.toTask': el => shut(() => A.waitingToTask(store, el.dataset.id)),
   'wait.again': el => shut(() => A.setWaitingFollowUp(store, el.dataset.id, { days: Number(el.dataset.days) })),
-  'wait.delete': el => shut(() => confirmDelete() && A.softDelete(store, 'waiting', el.dataset.id)),
+  'wait.delete': el => askDelete(() => A.softDelete(store, 'waiting', el.dataset.id)),
 
   // recurring tasks
   'series.pause': el => shut(() => A.pauseSeries(store, el.dataset.id, !!el.dataset.paused)),
-  'series.delete': el => shut(() => confirmDelete() && A.softDelete(store, 'series', el.dataset.id)),
+  'series.delete': el => askDelete(() => A.softDelete(store, 'series', el.dataset.id)),
 
   // event preparation
   'prep.create': el => { if (A.createPrep(store, el.dataset.id)) { uiState.fold.prep = true; render(); } },
   'prep.edit': el => openSheet({ type: 'prepedit', event: el.dataset.event, id: el.dataset.id }),
   'prep.back': el => openSheet({ type: 'event', id: el.dataset.event }),
-  'prep.delete': el => {
-    if (confirmDeleteItem() && A.deletePrepItem(store, el.dataset.event, el.dataset.id)) openSheet({ type: 'event', id: el.dataset.event });
-  },
+  'prep.delete': el => askDeleteItem(() => {
+    if (!A.deletePrepItem(store, el.dataset.event, el.dataset.id)) return false;
+    openSheet({ type: 'event', id: el.dataset.event });
+    return true;
+  }),
 
   // lists and templates
   'list.open': el => { ui.list = el.dataset.route; render(); window.scrollTo(0, 0); },
   'stock.open': el => openSheet({ type: 'stock', id: el.dataset.id }),
   'stock.set': el => shut(() => A.setStock(store, el.dataset.id, el.dataset.stock)),
-  'list.delete': el => shut(() => {
-    if (!confirmDelete()) return false;
+  'list.delete': el => askDelete(() => {
     const ok = A.softDelete(store, 'lists', el.dataset.id);
     if (ok && ui.list === 'l:' + el.dataset.id) ui.list = null;
     return ok;
   }),
-  'item.delete': el => shut(() => confirmDeleteItem() && withItemDeleteUndo(el.dataset.coll || 'lists', el.dataset.list, el.dataset.id, () => A.deleteContainerItem(store, el.dataset.coll || 'lists', el.dataset.list, el.dataset.id))),
+  'item.delete': el => askDeleteItem(() => withItemDeleteUndo(el.dataset.coll || 'lists', el.dataset.list, el.dataset.id, () => A.deleteContainerItem(store, el.dataset.coll || 'lists', el.dataset.list, el.dataset.id))),
   'cat.renameOpen': el => { if (ui.sheet) { ui.sheet = { ...ui.sheet, renaming: el.dataset.name }; render(); } },
-  'cat.remove': el => confirm(t('confirm.removeCategory', { name: el.dataset.name })) && A.removeCategory(store, el.dataset.coll, el.dataset.list, el.dataset.name),
+  'cat.remove': el => ask(t('confirm.removeCategory', { name: el.dataset.name }), () => A.removeCategory(store, el.dataset.coll, el.dataset.list, el.dataset.name), { title: t('ask.categoryTitle'), ok: t('ask.remove'), danger: true, keep: true }),
   'list.saveTemplate': el => shut(() => {
     const list = store.doc.lists.find(l => l.id === el.dataset.id);
     const ok = !!list && A.saveListAsTemplate(store, list.id);
@@ -953,8 +997,7 @@ const CLICK = {
   }),
   'tpl.edit': el => { ui.sheet = null; ui.tab = 'lists'; ui.list = 't:' + el.dataset.id; render(); window.scrollTo(0, 0); },
   'tpl.manage': () => { ui.sheet = null; ui.tab = 'lists'; ui.list = 'templates'; render(); window.scrollTo(0, 0); },
-  'tpl.delete': el => shut(() => {
-    if (!confirmDelete()) return false;
+  'tpl.delete': el => askDelete(() => {
     const ok = A.softDelete(store, 'templates', el.dataset.id);
     if (ok && ui.list && ui.list.startsWith('t:')) ui.list = 'templates';
     return ok;
@@ -971,15 +1014,14 @@ const CLICK = {
   'goal.renameOpen': el => openSheet({ type: 'goalrename', id: el.dataset.id }),
   'goal.reached': el => shut(() => A.setGoalReached(store, el.dataset.id, !!el.dataset.on)),
   'goal.pause': el => shut(() => A.setGoalPaused(store, el.dataset.id, !!el.dataset.on)),
-  'goal.delete': el => shut(() => {
-    if (!confirmDelete()) return false;
+  'goal.delete': el => askDelete(() => {
     const ok = withDeleteUndo('goals', el.dataset.id, 'undo.goalDeleted', () => A.softDelete(store, 'goals', el.dataset.id));
     if (ok && ui.goal === el.dataset.id) { ui.goal = null; render(); }
     return ok;
   }),
   'step.open': el => openSheet({ type: 'stepedit', goal: el.dataset.goal, id: el.dataset.id }),
   'step.move': el => A.moveGoalStep(store, el.dataset.goal, el.dataset.id, Number(el.dataset.dir)),
-  'step.delete': el => shut(() => confirmDeleteItem() && withStepDeleteUndo(el.dataset.goal, el.dataset.id, () => A.deleteGoalStep(store, el.dataset.goal, el.dataset.id))),
+  'step.delete': el => askDeleteItem(() => withStepDeleteUndo(el.dataset.goal, el.dataset.id, () => A.deleteGoalStep(store, el.dataset.goal, el.dataset.id))),
 
   // calendar
   'cal.select': el => { ui.cal.sel = el.dataset.date; render(); },
@@ -1011,6 +1053,13 @@ const CHANGE = {
   // edit form: show only the fields that make sense for the chosen kind
   'rule.freq': el => { for (const f of el.form.querySelectorAll('[data-freq]')) f.hidden = !f.dataset.freq.split(' ').includes(el.value); },
   'repeat.chip': el => { const r = el.form.querySelector('input[name=preset][value=days]'); if (r) r.checked = true; },
+  'groups.toggle': el => A.setGroupsEnabled(store, el.checked),
+  'edit.group': el => {
+    const box = el.form.querySelector('[data-newgroup]');
+    if (!box) return;
+    box.hidden = el.value !== A.NEW_GROUP;
+    if (!box.hidden) box.querySelector('input').focus();
+  },
   'edit.kind': el => { for (const f of el.form.querySelectorAll('[data-show]')) f.hidden = !f.dataset.show.split(' ').includes(el.value); },
   'import.file': el => importFile(el)
 };
@@ -1055,7 +1104,18 @@ const FORMS = {
   'evening.add': f => { ui.refocus = 'form[data-form="evening.add"]'; A.addTaskSpecs(store, [{ title: val(f, 'title').trim(), kind: 'day', date: A.addDaysKey(ui.today, 1), time: null, deadline: null }]); },
 
   // editing (inside sheets)
-  'task.edit': f => shut(() => A.editTask(store, f.dataset.id, { title: val(f, 'title'), kind: val(f, 'kind'), date: val(f, 'date'), time: val(f, 'time'), deadline: val(f, 'deadline') })),
+  'task.edit': f => shut(() => A.editTask(store, f.dataset.id, { title: val(f, 'title'), kind: val(f, 'kind'), date: val(f, 'date'), time: val(f, 'time'), deadline: val(f, 'deadline'),
+    // 0.10.0: only when task groups are on (the form then has «Группа»)
+    ...(f.elements.namedItem('group') ? { group: val(f, 'group'), newGroup: val(f, 'newGroup') } : {}) })),
+  // task groups (0.10.0)
+  'group.add': f => shut(() => {
+    const name = val(f, 'title').trim();
+    const id = A.addGroup(store, name);
+    if (id) store.notify('info', 'groups.created', { name });
+    return !!id;
+  }),
+  'group.addTasks': f => shut(() => A.addTasksFromText(store, val(f, 'text'), 'none', '', f.dataset.id)),
+  'group.rename': f => shut(() => A.renameGroup(store, f.dataset.id, val(f, 'title'))),
   'event.edit': f => shut(() => A.editEvent(store, f.dataset.id, { title: val(f, 'title'), start: val(f, 'start'), end: val(f, 'end') })),
   'task.moveDate': f => shut(() => withTaskUndo(f.dataset.id, 'undo.moved', () => A.moveTask(store, f.dataset.id, 'day', val(f, 'date')))),
   'review.date': f => shut(() => A.reviewTask(store, f.dataset.id, 'date', val(f, 'date'), f.dataset.part)),
@@ -1190,6 +1250,33 @@ function onSearchInput(e) {
   // the sheet's stored HTML follows, so the next redraw finds nothing to rebuild (the field keeps its focus)
   lastSheetHtml = renderSheet(store.doc, makeCtx());
 }
+// 0.9.3: a name box (textarea[data-title]) grows with its text; pasted line breaks become spaces.
+function growTitle(el) {
+  el.style.height = 'auto';
+  const cs = getComputedStyle(el);
+  el.style.height = `${el.scrollHeight + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth)}px`;
+}
+function growTitles() { document.querySelectorAll('#sheet-root textarea[data-title], #main textarea[data-title]').forEach(growTitle); }
+function onTitleInput(e) {
+  const el = e.target;
+  if (!el.matches || !el.matches('textarea[data-title]')) return;
+  if (/[\r\n]/.test(el.value)) {
+    const at = el.selectionStart;
+    const before = el.value.slice(0, at).replace(/\s*[\r\n]+\s*/g, ' ');
+    el.value = before + el.value.slice(at).replace(/\s*[\r\n]+\s*/g, ' ');
+    try { el.setSelectionRange(before.length, before.length); } catch { /* ignore */ }
+  }
+  growTitle(el);
+}
+// Enter in a name box saves, as it did when the name was a one-line field.
+document.addEventListener('keydown', e => {
+  const el = e.target;
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing || !el.matches || !el.matches('textarea[data-title]') || !el.form) return;
+  e.preventDefault();
+  if (el.form.requestSubmit) el.form.requestSubmit();
+  else { const b = el.form.querySelector('[type="submit"]'); if (b) b.click(); }
+});
+document.addEventListener('input', onTitleInput);
 document.addEventListener('input', onSearchInput);
 document.addEventListener('input', rememberQuickDraft);
 document.addEventListener('input', rememberOnboardingDraft);
@@ -1220,10 +1307,12 @@ function endGesture() {
 document.addEventListener('pointerdown', e => {
   if (ui.sheet || (e.pointerType === 'mouse' && e.button !== 0)) return;
   const row = e.target.closest && e.target.closest(ROW_SEL);
-  if (!row || row.hasAttribute('data-drag') || e.target.closest('input, button, a, select, textarea')) return;
+  // a row that can be moved by holding it (0.10.0: tasks) keeps only the swipe here; holding it lifts it (below)
+  const movable = !!row && row.hasAttribute('data-drag');
+  if (!row || (movable && !row.hasAttribute('data-swipe')) || e.target.closest('input, button, a, select, textarea')) return;
   endGesture();
   gesture = { row, x: e.clientX, y: e.clientY, mode: null, swipe: row.hasAttribute('data-swipe'), pid: e.pointerId, dx: 0 };
-  gesture.timer = setTimeout(() => {
+  if (!movable) gesture.timer = setTimeout(() => {
     if (gesture && gesture.mode === null) { gesture.mode = 'long'; suppressUntil = Infinity; const r = gesture.row; endGesture(); openRowMenu(r);
       // if the release never reaches the page (the row was redrawn under the finger), do not stay blocked
       setTimeout(() => { if (suppressUntil === Infinity) suppressUntil = Date.now() + 400; }, 3000); }
@@ -1267,7 +1356,9 @@ document.addEventListener('pointercancel', () => { endGesture(); if (suppressUnt
 // ---------- moving rows by long press (0.9.2): ordinary lists, templates, the steps of a goal ----------
 // Hold a row still for a moment: it lifts; move the finger up or down: the neighbours make room; release: the new
 // order is saved. Moving the finger before the row lifts is ordinary scrolling. Touch uses touch events (so the page
-// can be kept from scrolling while a row is lifted); a mouse or pen uses pointer events. Tasks are never dragged.
+// can be kept from scrolling while a row is lifted); a mouse or pen uses pointer events.
+// 0.10.0, tasks (owner's request): the same, within one day or one section; a task lifted and let go without
+// moving opens its menu, which a long press opened before; a sideways swipe still indents it.
 const DRAG_HOLD = 450;
 let drag = null;
 
@@ -1287,6 +1378,7 @@ function dragStart(row, x, y, pid) {
   drag.timer = setTimeout(() => {
     const d = drag; if (!d || !d.row.isConnected) return;
     d.active = true;
+    if (gesture && gesture.row === d.row) endGesture(); // held still: not a swipe any more
     d.rows = dragRowsOf(d.row);
     d.idx = d.to = d.rows.indexOf(d.row);
     d.scroll0 = window.scrollY;
@@ -1303,6 +1395,7 @@ function dragMove(x, y) {
   if (!d.active) { if (Math.abs(x - d.x) > 8 || Math.abs(y - d.y) > 8) dragCancel(); return false; }
   if (y < 80) window.scrollBy(0, -10); else if (y > window.innerHeight - 150) window.scrollBy(0, 10);
   const dy = y - d.y + (window.scrollY - d.scroll0);
+  if (Math.abs(y - d.y) > 8) d.moved = true;
   d.row.style.transform = `translateY(${dy}px)`;
   const centre = d.mids[d.idx] + dy;
   d.to = d.mids.filter((m, j) => j !== d.idx && m < centre).length;
@@ -1322,9 +1415,11 @@ function dragEnd() {
   ids.splice(d.to, 0, moved);
   dragClear(d); drag = null;
   suppressUntil = Date.now() + 400;
-  if (d.to === d.idx) return;
+  if (d.to === d.idx) { if (!d.moved && d.row.matches('.trow') && d.row.isConnected) openRowMenu(d.row); return; }
   const [kind, owner] = d.row.dataset.drag.split('|');
-  if (kind === 'goal') A.reorderSteps(store, owner, ids); else A.reorderItems(store, kind, owner, ids);
+  if (kind === 'goal') A.reorderSteps(store, owner, ids);
+  else if (kind === 'tasks') A.reorderTasks(store, ids);
+  else A.reorderItems(store, kind, owner, ids);
 }
 const dragRowAt = target => {
   if (ui.sheet || !target.closest || target.closest('input, button, a, select, textarea')) return null;

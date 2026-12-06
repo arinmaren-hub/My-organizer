@@ -32,12 +32,17 @@ function planFor(kind, dateInput, today) {
 // ---------- Tasks ----------
 
 // One task per non-empty line. Only the title is required.
-export function addTasksFromText(store, text, kind = 'none', dateInput = '') {
+export function addTasksFromText(store, text, kind = 'none', dateInput = '', groupId = null) {
   const lines = String(text || '').split('\n').map(s => s.trim()).filter(Boolean);
   if (!lines.length) return 0;
   return store.update('act.addTasks', (d, { now, today, uid }) => {
     const plan = planFor(kind, dateInput, today);
-    for (const title of lines) d.tasks.push(newTask({ id: uid(), title, plan, now }));
+    if (groupId && !liveGroup(d, groupId)) throw appError('err.notFound', { what: { $t: 'what.group' } });
+    for (const title of lines) {
+      const task = newTask({ id: uid(), title, plan, now });
+      if (groupId) task.groupId = groupId; // 0.10.0: added from a group in «По группам»
+      d.tasks.push(task);
+    }
     return lines.length;
   });
 }
@@ -103,6 +108,7 @@ export function addTaskSpecs(store, specs) {
       const task = newTask({ id: uid(), title: s.title, plan: { kind: s.kind, date: s.kind === 'none' ? null : s.date }, now });
       if (s.time && s.kind === 'day') task.time = s.time;
       if (s.deadline) task.deadline = s.deadline;
+      if (s.groupId && liveGroup(d, s.groupId)) task.groupId = s.groupId;
       d.tasks.push(task);
     }
     if (rules) ensureOccurrences(d, ctx);
@@ -125,7 +131,7 @@ const optDate = v => (v === '' || v == null ? null : String(v));
 // Edits title, plan, time and deadline. Rescheduling never changes the deadline
 // by itself; only this form (or the person) sets or clears it (decision 6).
 export function editTask(store, id, f) {
-  return store.update('act.editTask', (d, { now, today }) => {
+  return store.update('act.editTask', (d, { now, today, uid }) => {
     const t = findAlive(d.tasks, id, 'what.task');
     const title = String(f.title || '').trim();
     if (!title) throw appError('err.needTitle');
@@ -142,6 +148,70 @@ export function editTask(store, id, f) {
     t.time = time;
     if (time === null) t.reminder = null;
     t.deadline = deadline;
+    // 0.10.0: the group, only when the form has the field (the feature is on): '' none, an id, or a new name
+    if (f.group !== undefined) {
+      const gid = f.group === NEW_GROUP ? makeGroup(d, now, f.newGroup, uid) : f.group || null;
+      if (gid && !liveGroup(d, gid)) throw appError('err.notFound', { what: { $t: 'what.group' } });
+      if (gid) t.groupId = gid; else delete t.groupId;
+    }
+    t.updatedAt = now;
+  });
+}
+
+// ---------- task groups (0.10.0): an optional feature, off by default ----------
+// The groups are kept in settings.groups = { enabled, list: [{ id, title, createdAt, updatedAt, deletedAt }] };
+// a task points to one with `groupId`. Switching the feature off hides them and keeps them.
+export const NEW_GROUP = '+';
+const groupsBox = d => { if (!d.settings.groups) d.settings.groups = { enabled: false, list: [] }; return d.settings.groups; };
+const liveGroup = (d, id) => ((d.settings.groups && d.settings.groups.list) || []).find(g => g.id === id && !g.deletedAt) || null;
+const sameName = (a, b) => a.trim().toLocaleLowerCase() === b.trim().toLocaleLowerCase();
+// A new group, or the live one with the same name (so «Учёба» is never made twice).
+function makeGroup(d, now, name, uid) {
+  const title = String(name || '').trim().replace(/\s+/g, ' ');
+  if (!title) throw appError('err.needTitle');
+  const box = groupsBox(d);
+  const same = box.list.find(g => !g.deletedAt && sameName(g.title, title));
+  if (same) return same.id;
+  const id = uid();
+  box.list.push({ id, title, createdAt: now, updatedAt: now, deletedAt: null });
+  return id;
+}
+
+export function setGroupsEnabled(store, on) {
+  return store.update('act.groupsSwitch', d => { groupsBox(d).enabled = !!on; });
+}
+export function addGroup(store, name) {
+  return store.update('act.addGroup', (d, { now, uid }) => makeGroup(d, now, name, uid));
+}
+export function renameGroup(store, id, name) {
+  return store.update('act.renameGroup', (d, { now }) => {
+    const g = liveGroup(d, id);
+    if (!g) throw appError('err.notFound', { what: { $t: 'what.group' } });
+    const title = String(name || '').trim().replace(/\s+/g, ' ');
+    if (!title) throw appError('err.needTitle');
+    const other = groupsBox(d).list.find(x => x !== g && !x.deletedAt && sameName(x.title, title));
+    if (other) throw appError('err.groupExists', { name: other.title });
+    g.title = title;
+    g.updatedAt = now;
+  });
+}
+// The tasks stay; they are only no longer in the group.
+export function deleteGroup(store, id) {
+  return store.update('act.deleteGroup', (d, { now }) => {
+    const g = liveGroup(d, id);
+    if (!g) throw appError('err.notFound', { what: { $t: 'what.group' } });
+    g.deletedAt = now;
+    g.updatedAt = now;
+    let n = 0;
+    for (const t of d.tasks) if (t.groupId === id) { delete t.groupId; t.updatedAt = now; n++; }
+    return n;
+  });
+}
+export function setTaskGroup(store, taskId, groupId) {
+  return store.update('act.setGroup', (d, { now }) => {
+    const t = findAlive(d.tasks, taskId, 'what.task');
+    if (groupId && !liveGroup(d, groupId)) throw appError('err.notFound', { what: { $t: 'what.group' } });
+    if (groupId) t.groupId = groupId; else delete t.groupId;
     t.updatedAt = now;
   });
 }
@@ -814,6 +884,17 @@ export function reorderItems(store, coll, id, ids) {
     if (c.kind === 'home') throw appError('err.reorder'); // «Дом» and «Купить» keep their own order
     reorderSlots(c.items, ids);
     c.updatedAt = ctx.now;
+  });
+}
+
+// 0.10.0: tasks of one day or one section, moved by holding them. Only the given unfinished tasks change
+// places among the positions they already had, so every other task keeps its place.
+export function reorderTasks(store, ids) {
+  return store.update('act.reorder', (d, { now }) => {
+    const set = new Set(ids);
+    if (d.tasks.some(x => set.has(x.id) && x.done)) throw appError('err.reorder');
+    reorderSlots(d.tasks, ids);
+    for (const x of d.tasks) if (set.has(x.id)) x.updatedAt = now;
   });
 }
 

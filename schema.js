@@ -200,6 +200,7 @@ function checkTask(r, now) {
   if (t.doneDay !== null && !isDateKey(t.doneDay)) return fail('reason.badDoneDay');
   // `indent` (0.5.0): the task is shown shifted one step to the right. Optional; only `true` is kept.
   if (t.indent !== true) delete t.indent;
+  if (!isId(t.groupId)) delete t.groupId; // 0.10.0: the task's group (settings.groups); optional
   if (t.keep !== true) delete t.keep; // 0.6.0: «Хранить всегда» — never offered for cleanup
   // `convertedFrom` / `convertedTo` (0.5.0): ids of the event this task was made from / turned into
   // (task ↔ event conversion). Optional; anything that is not an id is dropped. Used only to keep
@@ -421,7 +422,24 @@ function normalizeSettings(input) {
     cutoff: isTime(d.cutoff) ? d.cutoff : def.day.cutoff,
     setupDone: isBool(d.setupDone) ? d.setupDone : false
   };
+  // 0.10.0: task groups, an optional feature that is off until switched on in «Настройки». The groups live in the
+  // settings so that a backup carries them and an older version keeps them untouched (no data format change);
+  // a task points to its group with `groupId`. Only present once the feature has been touched.
+  if (input.groups !== undefined) out.groups = normalizeGroups(input.groups);
   return out;
+}
+
+function normalizeGroups(input) {
+  const g = isPlainObject(input) ? input : {};
+  const seen = new Set();
+  const list = [];
+  for (const r of Array.isArray(g.list) ? g.list : []) {
+    if (!isPlainObject(r) || !isId(r.id) || seen.has(r.id) || !isStr(r.title) || !r.title.trim()) continue;
+    seen.add(r.id);
+    list.push({ ...r, title: r.title.trim(), createdAt: isIso(r.createdAt) ? r.createdAt : null, updatedAt: isIso(r.updatedAt) ? r.updatedAt : null,
+      deletedAt: isIso(r.deletedAt) ? r.deletedAt : null });
+  }
+  return { ...g, enabled: g.enabled === true, list };
 }
 
 // ---------- Upgrade from the first prototype (no schemaVersion = version 1) ----------

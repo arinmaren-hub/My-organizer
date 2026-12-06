@@ -83,6 +83,17 @@ export function unconfirmedOccurrences(doc, today) {
 export const activeWaiting = doc => doc.waiting.filter(alive);
 export const openWaiting = doc => activeWaiting(doc).filter(w => !w.resolved);
 export const resolvedWaiting = doc => activeWaiting(doc).filter(w => w.resolved);
+// 0.9.3: «от кого» compared loosely (spaces, letter case, «ё»), so «Маша» and «маша » are one person.
+export const personKey = name => String(name || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase().replace(/\u0451/g, '\u0435');
+// The names already used, for suggestions when typing «от кого» (the most recent spelling of each).
+export function waitingPeople(doc) {
+  const seen = new Map();
+  for (const w of activeWaiting(doc).slice().sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))) {
+    const k = personKey(w.from);
+    if (k && !seen.has(k)) seen.set(k, String(w.from).trim().replace(/\s+/g, ' '));
+  }
+  return [...seen.values()].sort((a, b) => a.localeCompare(b));
+}
 // In-app reminders: follow-up date reached (planning day). They are not tasks and never overdue tasks.
 export const waitingDue = (doc, today) => openWaiting(doc).filter(w => w.followUp && w.followUp <= today)
   .sort((a, b) => a.followUp.localeCompare(b.followUp));
@@ -179,10 +190,33 @@ export function eventsInWindow(doc, { start, end }) {
   return activeEvents(doc).filter(e => e.start >= start && e.start < end);
 }
 
+// ---------- task groups (0.10.0, optional) ----------
+export const groupsOn = doc => !!(doc.settings.groups && doc.settings.groups.enabled);
+export const liveGroups = doc => ((doc.settings.groups && doc.settings.groups.list) || []).filter(g => !g.deletedAt);
+export const groupOf = (doc, task) => (task.groupId ? liveGroups(doc).find(g => g.id === task.groupId) || null : null);
+
 // ---------- «Задачи» screen (0.6.0) ----------
 // Current and upcoming work only: no date / this calendar week (Monday–Sunday) / later. Finished tasks and
 // tasks of earlier days are not shown here (finished ones live on in the Calendar and Search; unfinished
 // ones come back through the morning and evening review). Nothing is changed or stored.
+// The unfinished tasks «Задачи» shows: no date, this week (Monday–Sunday) and later; not earlier days' tasks.
+export function onTasksScreen(t, today) {
+  if (t.done || isUnconfirmed(t, today)) return false;
+  const wk = weekKey(today);
+  return t.plan.kind === 'none' || (t.plan.kind === 'day' && t.plan.date >= wk) || (t.plan.kind === 'week' && t.plan.date >= wk);
+}
+
+// 0.10.0: the same tasks by group: each group (in the order they were made), then those without a group.
+export function tasksByGroup(doc, today) {
+  const open = activeTasks(doc).filter(t => onTasksScreen(t, today));
+  const groups = liveGroups(doc);
+  const ids = new Set(groups.map(g => g.id));
+  return {
+    groups: groups.map(g => ({ group: g, tasks: open.filter(t => t.groupId === g.id) })),
+    none: open.filter(t => !t.groupId || !ids.has(t.groupId))
+  };
+}
+
 export function tasksScreen(doc, today) {
   const wk = weekKey(today), sunday = addDays(wk, 6);
   const open = activeTasks(doc).filter(t => !t.done && !isUnconfirmed(t, today));

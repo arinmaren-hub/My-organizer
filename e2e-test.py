@@ -6,6 +6,35 @@ Prints one line per check; the results are also saved as e2e-results.json."""
 import datetime, functools, http.server, json, os, re, shutil, socketserver, sys, threading, traceback
 from playwright.sync_api import sync_playwright
 
+# 0.9.3: the app asks its questions in its own sheet instead of the browser's confirm() window (iOS may not
+# show that window). Like the dialog handler before, this test helper answers every question «yes» (or «no»
+# for texts listed with ask_dismiss) and records its text, so the older flows run unchanged. Tests of the
+# sheet itself set window.__askManual = true and press its buttons.
+ASK_SHIM = """(() => {
+  const S = window.sessionStorage;
+  const get = k => { try { return JSON.parse(S.getItem(k) || '[]'); } catch (e) { return []; } };
+  const put = (k, v) => { try { S.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } };
+  const answer = () => {
+    if (window.__askManual) return;
+    const ok = document.querySelector('#sheet-root [data-action="confirm.ok"]');
+    if (!ok || ok.__answered) return;
+    ok.__answered = true;
+    const box = document.querySelector('#sheet-root .asktext');
+    const text = box ? box.textContent : '';
+    put('__asked', get('__asked').concat([text]));
+    const rules = get('__askDismiss');
+    const i = rules.findIndex(r => text.includes(r.has));
+    if (i >= 0 && rules[i].once) { rules.splice(i, 1); put('__askDismiss', rules); }
+    (i >= 0 ? document.querySelector('#sheet-root [data-action="confirm.cancel"]') : ok).click();
+  };
+  new MutationObserver(answer).observe(document, { childList: true, subtree: true });
+})();"""
+def asked(page):
+    try: return page.evaluate("JSON.parse(sessionStorage.getItem('__asked') || '[]')")
+    except Exception: return []
+def ask_dismiss(page, *texts, once=False):
+    page.evaluate("r => sessionStorage.setItem('__askDismiss', JSON.stringify(r))", [{'has': x, 'once': once} for x in texts])
+
 SRC, OUT = sys.argv[1], sys.argv[2]
 os.makedirs(OUT, exist_ok=True)
 SITE = os.path.join(OUT, 'site')
@@ -48,6 +77,10 @@ PROTOTYPE = {
 
 with sync_playwright() as p:
     browser = p.chromium.launch()
+    _plain_context = browser.new_context
+    def _context_with_ask(*a, **k):
+        c = _plain_context(*a, **k); c.add_init_script(ASK_SHIM); return c
+    browser.new_context = _context_with_ask
     ctx = browser.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True,
                               timezone_id='Europe/Athens', locale='ru-RU', accept_downloads=True)
     pg = ctx.new_page()
@@ -181,8 +214,8 @@ with sync_playwright() as p:
         pg.click('#sheet-root [data-tab="projects"]')
         check('Прогресс: проект с данными на месте', 'Диплом' in main_text())
         for name in ['План', 'Глава 1']:
-            pg.fill('form[data-form="milestone.add"] input[name=title]', name)
-            pg.press('form[data-form="milestone.add"] input[name=title]', 'Enter')
+            pg.fill('form[data-form="milestone.add"] [name=title]', name)
+            pg.press('form[data-form="milestone.add"] [name=title]', 'Enter')
         check('Прогресс: после добавления этапа курсор остаётся в поле', pg.evaluate("document.activeElement && document.activeElement.closest('form') && document.activeElement.closest('form').dataset.form") == 'milestone.add')
         pg.locator('label.row:has-text("План") input').check()
         check('Прогресс: этапы 1/2', 'Этапы · 1/2' in main_text())
@@ -232,7 +265,7 @@ with sync_playwright() as p:
         pg.click('button[data-action="restore"]')
         tab('Задачи')
         check('Удаление: восстановление возвращает задачу', 'Купить хлеб' in main_text())
-        check('Удаление: перед удалением спрашивается подтверждение', any('Восстановить можно' in d for d in dialogs))
+        check('Удаление: перед удалением спрашивается подтверждение', any('Восстановить можно' in d for d in dialogs + asked(pg)))
 
     @step('Утренний разбор')
     def _():
@@ -682,7 +715,7 @@ with sync_playwright() as p:
         def menu_click(sel):
             q.click('#more-btn'); q.wait_for_selector('#sheet-root .sheet'); q.wait_for_timeout(260); q.click(sel); q.wait_for_timeout(100)
         menu_click('#sheet-root [data-action="day.finish"]')
-        check('«Завершить день»: спрашивает подтверждение и переходит на субботу', any('Завершить' in m for m in dialogs) and 'Суббота' in q.inner_text('#top') and q.locator('[data-fold="tails"] .count').inner_text() == '1', q.inner_text('#top'))
+        check('«Завершить день»: спрашивает подтверждение и переходит на субботу', any('Завершить' in m for m in dialogs + asked(q)) and 'Суббота' in q.inner_text('#top') and q.locator('[data-fold="tails"] .count').inner_text() == '1', q.inner_text('#top'))
         check('«Завершить день»: данные органайзера не меняются', q.evaluate("localStorage.getItem('organizer:data')") == before)
         menu_click('#sheet-root [data-action="day.undoFinish"]')
         check('«Вернуть»: снова пятница, хвостов нет', 'Пятница' in q.inner_text('#top') and q.locator('[data-fold="tails"]').count() == 0)
@@ -718,6 +751,7 @@ with sync_playwright() as p:
             d.accept() if accept else d.dismiss()
         q.on('dialog', dlg)
         q.goto(BASE); q.wait_for_function('() => window.__organizerReady === true')
+        ask_dismiss(q, 'ДРУГОГО')
         skip_onboarding(q)
         add_text(q, 'Моя личная задача')
         mine = q.evaluate("localStorage.getItem('organizer:data')")
@@ -727,8 +761,8 @@ with sync_playwright() as p:
         check('Чужая копия: предпросмотр предупреждает, что она из другого органайзера', 'другом органайзере' in q.inner_text('main'))
         q.click('button[data-action="import.apply"]')
         check('Чужая копия: нужно отдельное подтверждение; отказ ничего не меняет',
-              any('ДРУГОГО' in m for m in msgs) and q.evaluate("localStorage.getItem('organizer:data')") == mine and q.evaluate("localStorage.getItem('organizer:rollback')") is None)
-        rules['ДРУГОГО'] = True
+              any('ДРУГОГО' in m for m in msgs + asked(q)) and q.evaluate("localStorage.getItem('organizer:data')") == mine and q.evaluate("localStorage.getItem('organizer:rollback')") is None)
+        rules['ДРУГОГО'] = True; ask_dismiss(q)
         q.click('button[data-action="import.apply"]')
         d = q.evaluate("JSON.parse(localStorage.getItem('organizer:data'))")
         rb = q.evaluate("JSON.parse(localStorage.getItem('organizer:rollback'))")

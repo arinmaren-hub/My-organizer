@@ -5,7 +5,7 @@
 
 import { esc } from './util.js';
 import { t } from './i18n.js';
-import { empty, foldBlock } from './components.js';
+import { empty, foldBlock, titleField } from './components.js';
 import { activeGoals, reachedGoals, findGoal, goalProgress, nextStep, liveSteps, noteHtml } from './goals.js';
 import { ICONS } from './icons.js';
 
@@ -87,7 +87,7 @@ export function renderGoals(doc, ctx) {
 
 export function newGoalBody() {
   return `<form data-form="goal.add" autocomplete="off">
-    <label class="field"><span>${esc(t('goals.name'))}</span><input name="title" required data-focus placeholder="${esc(t('goals.namePh'))}" class="grow"></label>
+    ${titleField(t('goals.name'), '', `data-focus placeholder="${esc(t('goals.namePh'))}"`)}
     <label class="field"><span>${esc(t('goals.steps'))}</span><textarea name="steps" rows="4" placeholder="${esc(t('goals.stepsPh'))}"></textarea></label>
     <div class="line"><button type="submit" class="primary">${esc(t('goals.create'))}</button></div></form>`;
 }
@@ -105,8 +105,8 @@ export function noteBody(g) {
 }
 
 export function renameBody(g) {
-  return `<form class="line" data-form="goal.rename" data-goal="${esc(g.id)}" autocomplete="off">
-    <input name="title" value="${esc(g.title)}" required data-focus class="grow" aria-label="${esc(t('goals.rename'))}"><button type="submit" class="primary">${esc(t('btn.save'))}</button></form>`;
+  return `<form data-form="goal.rename" data-goal="${esc(g.id)}" autocomplete="off">
+    ${titleField(t('goals.name'), g.title, 'data-focus')}<button type="submit" class="primary wide">${esc(t('btn.save'))}</button></form>`;
 }
 
 export function stepBody(g, s) {
@@ -114,7 +114,7 @@ export function stepBody(g, s) {
   const i = live.indexOf(s);
   const a = `data-goal="${esc(g.id)}" data-id="${esc(s.id)}"`;
   return `<form class="editform" data-form="step.edit" ${a} autocomplete="off">
-    <label class="field"><span>${esc(t('goals.step'))}</span><input name="title" value="${esc(s.title)}" required class="grow"></label>
+    ${titleField(t('goals.step'), s.title)}
     <div class="line"><button type="submit" class="primary">${esc(t('btn.save'))}</button><button type="button" data-action="sheet.close">${esc(t('btn.cancel'))}</button></div></form>
     <div class="line">${i > 0 ? `<button type="button" class="quiet" data-action="step.move" ${a} data-dir="-1">↑ ${esc(t('goals.up'))}</button>` : ''}
       ${i < live.length - 1 ? `<button type="button" class="quiet" data-action="step.move" ${a} data-dir="1">↓ ${esc(t('goals.down'))}</button>` : ''}

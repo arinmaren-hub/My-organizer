@@ -56,11 +56,11 @@ export function renderToday(doc, ctx) {
   }
   if (ctx.cleanupDue) h += cleanupCard();
   const evRows = events.map(e => eventRow(e, e.start.slice(0, 10) === today ? e.start.slice(11) : `${e.start.slice(11)} · ${t('day.calendarNow', { day: { $day: e.start.slice(0, 10) } })}`)).join('');
-  h += `<section class="list" id="today-list">${evRows}${taskList(tasks)}${!events.length && !tasks.length ? empty(t('today.empty')) : ''}</section>`;
+  h += `<section class="list" id="today-list">${evRows}${taskList(tasks, { drag: 'day' })}${!events.length && !tasks.length ? empty(t('today.empty')) : ''}</section>`;
   h += renderWaitingDue(doc, today);
   h += renderUnconfirmed(doc, today);
   if (tails) h += foldBlock('tails', t('today.tails'), tailsBody(doc, today, { review }), { count: String(tails), defaultOpen: false });
-  if (week.length) h += foldBlock('week', t('today.week'), taskList(week, { plan: false }), { count: String(week.length) });
+  if (week.length) h += foldBlock('week', t('today.week'), taskList(week, { plan: false, drag: 'week' }), { count: String(week.length) });
   h += `<button type="button" class="linkrow" data-action="evening.open"><span class="grow">${esc(t('evening.open'))}</span>${ICONS.chevron}</button>`;
   h += renderWaitingSection(doc, today);
   return h;

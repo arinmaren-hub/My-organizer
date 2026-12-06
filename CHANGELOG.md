@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.10.0 — 2026-12-03 — move tasks by holding them; task groups (optional)
+
+Built on 0.9.3. Same address, same storage keys, **same data format (schema 7)**: nothing is converted. Groups are kept in the settings and on the tasks, so an older version opening the same data keeps them untouched.
+
+- **Move tasks by holding them (owner's request).** On «Сегодня» and in «Задачи», hold a task still for a moment: it lifts. Move it up or down and let go: the new order is saved. Tasks move within their own day or section (for example «Без даты», or one day of this week); finished tasks stay at the bottom.
+  - Holding a task and letting go **without moving** opens its menu, as a long press did before.
+  - A quick tap still opens the task, a sideways swipe still indents it, and moving the finger straight away still scrolls the page.
+  - Not in the Calendar, the evening overview or the reviews.
+- **Task groups, an optional feature (feedback).** Off by default: until it is switched on, nothing changes. ⚙ → «Настройки» → «Группы задач» → «Объединять задачи в группы».
+  - A task gets a «Группа» field (with «Новая группа…»).
+  - «Задачи» gets «По датам / По группам». «По группам» shows each group with its tasks and their dates, then «Без группы». Each group has «Добавить дело» (tasks without a date, straight into the group) and «Ещё» → «Переименовать», «Удалить группу».
+  - Deleting a group keeps its tasks; they just have no group.
+  - «Сегодня» does not change.
+  - Switching the feature off hides the groups and keeps them for when it is switched on again.
+  - A repeating task does not carry a group.
+
+## 0.9.3 — 2026-12-03 — questions inside the app, names in full width, waiting by person
+
+Built on 0.9.2. Same address, same storage keys, **same data format (schema 7)**: nothing is converted.
+
+- **Fixed: «Завершить день» did nothing on the iPhone (owner's report).** The question «Завершить …?» used the phone's own confirm() window, and the phone did not show it, so the answer was taken as «Cancel». Every question is now asked by the app itself, in a panel at the bottom: «Завершить день», «Удалить?», «Убрать пункт?», moving all tasks to tomorrow, removing a category, loading or restoring a copy, and the rest. «Отмена», ✕ or a tap on the dimmed area goes back to where you were, with anything you had typed still there. The panel follows the light or dark look of the app.
+- **The name is easy to edit (feedback).** In the task, event, waiting, list item, step and repeat editors, the name is now a full-width box under its label. A long name wraps and is seen in full, and the box grows with it. Enter still saves. A pasted line break becomes a space.
+- **«Ожидаю от других» by person (feedback).** When several open items wait for the same person, they are shown together under the name, which can be folded. The name is matched without caring about capital letters, extra spaces or «ё». Names you have used are suggested when typing «От кого». Nothing in the data changes.
+
 ## 0.9.2 — 2026-11-19 — move rows by holding them
 
 Built on 0.9.1. Same address, same storage keys, **same data format (schema 7)**: nothing is converted.

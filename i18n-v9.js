@@ -18,6 +18,12 @@ export const RU9 = {
   // 0.9.2: moving rows by long press
   'act.reorder': 'Переставить', 'err.reorder': 'список успел измениться — попробуйте ещё раз',
   'reorder.hint': 'Удерживайте строку, чтобы переставить',
+  // 0.9.3: questions in the app's own sheet
+  'ask.title': 'Подтвердите', 'ask.continue': 'Продолжить', 'ask.remove': 'Убрать', 'ask.move': 'Перенести', 'ask.restore': 'Восстановить',
+  'ask.deleteTitle': 'Удалить?', 'ask.deleteText': 'Восстановить можно в ⚙ → «Копии и данные» в течение 30 дней.',
+  'ask.deleteItemTitle': 'Убрать пункт?', 'ask.deleteItemText': 'Он исчезнет из списка. Отдельно его вернуть нельзя: 30 дней он остаётся в данных, и копии его сохраняют.',
+  'ask.importTitle': 'Загрузить копию', 'ask.restoreTitle': 'Восстановить автокопию', 'ask.restoreDeletedTitle': 'Восстановить запись',
+  'ask.upgradeTitle': 'Обновление', 'ask.allTomorrowTitle': 'Всё на завтра', 'ask.categoryTitle': 'Убрать категорию',
   'err.notRepeating': 'это не повторяющаяся запись',
   // a repeating event cannot become a task (one time out of a rule)
   'err.convertSeries': 'повторяющуюся запись нельзя преобразовать: удалите повтор («Удалить» → «Это и все следующие») и запишите её заново'

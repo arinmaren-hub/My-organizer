@@ -5,6 +5,7 @@ import { findRepeat, untilKey } from './parserepeat.js';
 import { upcomingDates } from './recur.js';
 import { DICTS } from './i18n.js';
 import { RU9 } from './i18n-v9.js';
+import { personKey, waitingPeople } from './selectors.js';
 
 export function registerV9(h) {
   const { test, eq, ok, setup } = h;
@@ -179,5 +180,29 @@ export function registerV9(h) {
     eq(g().steps.map(x => x.title), ['C', 'A', 'B']);
     const home = store.doc.lists.find(x => x.kind === 'home');
     if (home) eq(A.reorderItems(store, 'lists', home.id, home.items.filter(x => !x.deletedAt).map(x => x.id)), false);
+  });
+
+  // ---------- 0.9.3: waiting, by person ----------
+  const G3 = 'Версия 0.9.3 — «Ожидаю» по людям';
+  test(G3, 'один человек — независимо от регистра, пробелов и «ё»', () => {
+    eq(personKey(' Маша  '), personKey('маша'));
+    eq(personKey('Алёна Петрова'), personKey('алена  петрова'));
+    eq(personKey(''), '');
+    eq(personKey(null), '');
+    eq(personKey('Маша') === personKey('Миша'), false);
+  });
+
+  test(G3, 'подсказки имён: каждое один раз, последнее написание, удалённые не считаются', () => {
+    const { store } = setup();
+    A.addWaiting(store, { title: 'Ответ', from: 'маша' });
+    A.addWaiting(store, { title: 'Фото', from: 'Петя' });
+    A.addWaiting(store, { title: 'Книга', from: 'Маша ' });
+    A.addWaiting(store, { title: 'Ключи', from: 'Вова' });
+    A.addWaiting(store, { title: 'Пароль', from: '' });
+    A.softDelete(store, 'waiting', store.doc.waiting.find(w => w.title === 'Ключи').id);
+    const names = waitingPeople(store.doc);
+    eq(names.length, 2, names.join(','));
+    eq(names.includes('Петя'), true);
+    eq(names.filter(n => personKey(n) === personKey('маша')).length, 1);
   });
 }

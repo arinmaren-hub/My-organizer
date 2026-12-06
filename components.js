@@ -11,6 +11,12 @@ import { t, formatDay } from './i18n.js';
 import { ICONS } from './icons.js';
 import { weekKey } from './dates.js';
 
+// 0.9.3: the name of a record takes the whole width and wraps, so a long name is seen in full while it is
+// edited (it used to be a narrow box next to its label). Enter saves the form; a name never gets a line break
+// (app.js joins pasted lines with a space and grows the box with its text).
+export const titleField = (label, value = '', attrs = '') =>
+  `<label class="field wide"><span>${esc(label)}</span><textarea name="title" rows="1" required data-title enterkeyhint="done" autocapitalize="sentences"${attrs ? ' ' + attrs : ''}>${esc(value)}</textarea></label>`;
+
 export const empty = (text = t('empty')) => `<p class="muted empty">${esc(text)}</p>`;
 
 // Set by app.js before each draw: { today } (the planning day).
@@ -37,8 +43,10 @@ export function taskRow(task, opts = {}) {
   if (task.deadline) meta.push(t('task.deadline', { day: { $day: task.deadline } }));
   if (opts.note) meta.push(opts.note);
   const indented = task.indent && !isTail(task, uiState.today);
+  // 0.10.0: unfinished tasks of one day / one section can be moved by holding them (opts.drag names the group)
+  const drag = opts.drag && !task.done ? ` data-drag="tasks|${esc(opts.drag)}"` : '';
   return `
-    <div class="row trow${task.done ? ' is-done' : ''}${indented ? ' indent' : ''}" data-id="${id}"${opts.swipe === false ? '' : ' data-swipe="1"'}>
+    <div class="row trow${task.done ? ' is-done' : ''}${indented ? ' indent' : ''}" data-id="${id}"${opts.swipe === false ? '' : ' data-swipe="1"'}${drag}>
       <input type="checkbox" data-action="task.toggle" data-id="${id}" ${task.done ? 'checked' : ''} aria-label="${esc(t('aria.done'))}">
       <div class="grow ttext" data-action="task.open" data-id="${id}" role="button" tabindex="0">
         <div class="title">${esc(task.title)}</div>${meta.length ? `<div class="meta">${esc(meta.join(' · '))}</div>` : ''}
@@ -84,19 +92,27 @@ export function eventRow(e, label) {
 
 // ---------- forms shown inside sheets ----------
 
-export function editTaskForm(task) {
+// opts.groups (0.10.0): the live groups when the feature is on; the form then has «Группа».
+export function editTaskForm(task, opts = {}) {
   const id = esc(task.id);
+  const groups = opts.groups || null;
+  const cur = groups && groups.some(g => g.id === task.groupId) ? task.groupId : '';
+  const gopt = (v, label) => `<option value="${esc(v)}"${cur === v ? ' selected' : ''}>${esc(label)}</option>`;
+  const groupField = groups ? `
+      <label class="field"><span>${esc(t('groups.field'))}</span>
+        <select name="group" data-action="edit.group" aria-label="${esc(t('groups.field'))}">${gopt('', t('groups.none'))}${groups.map(g => gopt(g.id, g.title)).join('')}${gopt('+', t('groups.new'))}</select></label>
+      <label class="field" data-newgroup hidden><span>${esc(t('groups.newName'))}</span><input name="newGroup" placeholder="${esc(t('groups.namePh'))}"></label>` : '';
   const kind = task.plan.kind;
   const opt = (v, key) => `<option value="${v}"${kind === v ? ' selected' : ''}>${esc(t(key))}</option>`;
   return `
     <form class="editform" data-form="task.edit" data-id="${id}" autocomplete="off">
-      <label class="field"><span>${esc(t('edit.title'))}</span><input name="title" value="${esc(task.title)}" required class="grow"></label>
+      ${titleField(t('edit.title'), task.title)}
       <label class="field"><span>${esc(t('edit.when'))}</span>
         <select name="kind" data-action="edit.kind" aria-label="${esc(t('edit.when'))}">${opt('none', 'quick.kind.none')}${opt('day', 'quick.kind.day')}${opt('week', 'quick.kind.week')}</select></label>
       <label class="field" data-show="day week"${kind === 'none' ? ' hidden' : ''}><span>${esc(t('edit.date'))}</span><input type="date" name="date" value="${esc(task.plan.date || uiState.today || '')}"></label>
       <label class="field" data-show="day"${kind === 'day' ? '' : ' hidden'}><span>${esc(t('edit.time'))}</span><input type="time" name="time" value="${esc(task.time || '')}"></label>
       <label class="field"><span>${esc(t('edit.deadline'))}</span><input type="date" name="deadline" value="${esc(task.deadline || '')}"></label>
-      <p class="muted small">${esc(t('edit.deadlineNote'))}</p>
+      <p class="muted small">${esc(t('edit.deadlineNote'))}</p>${groupField}
       <button type="submit" class="primary wide">${esc(t('btn.save'))}</button>
     </form>`;
 }
@@ -105,7 +121,7 @@ export function editEventForm(e) {
   const id = esc(e.id);
   return `
     <form class="editform" data-form="event.edit" data-id="${id}" autocomplete="off">
-      <label class="field"><span>${esc(t('edit.title'))}</span><input name="title" value="${esc(e.title)}" required class="grow"></label>
+      ${titleField(t('edit.title'), e.title)}
       <label class="field"><span>${esc(t('edit.start'))}</span><input type="datetime-local" name="start" value="${esc(e.start)}" required></label>
       <label class="field"><span>${esc(t('edit.end'))}</span><input type="datetime-local" name="end" value="${esc(e.end || '')}"></label>
       <button type="submit" class="primary wide">${esc(t('btn.save'))}</button>

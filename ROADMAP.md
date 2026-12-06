@@ -1,6 +1,6 @@
 # ROADMAP.md — release order
 
-Updated 2026-11-19. **Current version: 0.9.2** (moving list items and goal steps by holding them; calmer editors; repeat in words, «Удалить → это и все следующие»; waiting for the owner's review and manual iPhone testing; **not deployed**). English is paused; notifications were declined (B16).
+Updated 2026-12-03. **Current version: 0.10.0** (moving tasks by holding them; task groups as an optional feature, off by default; 0.9.3: questions inside the app, which fixes «Завершить день» on the iPhone; names in full width; waiting by person; moving list items and goal steps by holding them; calmer editors; repeat in words, «Удалить → это и все следующие»; waiting for the owner's review and manual iPhone testing; **not deployed**). English is paused; notifications were declined (B16).
 Designs are in `DECISIONS.md` (sections B–B9). Release rules for data (R1–R12) are in `DECISIONS.md` section F; privacy rules (P1–P8) in section G and `SECURITY.md`.
 Each release is small, changes the data format at most once, keeps all existing data, and must be approved before work starts and reviewed before the next one begins. **The next release does not start until 0.5.0 is reviewed.**
 
@@ -12,6 +12,8 @@ Each release is small, changes the data format at most once, keeps all existing 
 | UX + data | 0.6.0 | Tasks screen (No date / This week / Later), unified search with calendar highlight, repeating events + end dates + «2nd Tuesday» rules, Undo, list search, quarterly tidy-up (B14) | schema 5 (optional fields only) | **built, awaiting review** (not deployed) |
 | Goals | 0.7.0 | Fifth tab «Цели»: goals with notes and ordered steps, next step folded in Tasks, pause, no dates/pressure (B15) | schema 6: `goals` | **built, awaiting review** (not deployed) |
 | Repeat & tomorrow | 0.8.0 | «Сегодня / Завтра» in fast entry; «Повторять» on events and tasks; several weekdays per rule (B16) | schema 7: `series.days`, `seriesOrigin` | **built, awaiting review** (not deployed) |
+| Fixes & feedback | 0.9.1–0.9.3 | Calmer editors; moving list items and goal steps by holding them; questions inside the app; names in full width; waiting by person | none | **built, awaiting review** (not deployed) |
+| Tasks | 0.10.0 | Moving tasks by holding them; task groups as an optional feature, off by default | none (`settings.groups`, `task.groupId` — optional) | **built, awaiting review** (not deployed) |
 | — | — | Notifications / `.ics` alerts | — | **declined by the owner** (2026-11-18) |
 
 

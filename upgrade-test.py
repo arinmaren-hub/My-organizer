@@ -17,6 +17,35 @@ Checked (DECISIONS.md, release rules R1–R12):
 import functools, http.server, json, os, re, shutil, socketserver, sys, threading, traceback
 from playwright.sync_api import sync_playwright
 
+# 0.9.3: the app asks its questions in its own sheet instead of the browser's confirm() window (iOS may not
+# show that window). Like the dialog handler before, this test helper answers every question «yes» (or «no»
+# for texts listed with ask_dismiss) and records its text, so the older flows run unchanged. Tests of the
+# sheet itself set window.__askManual = true and press its buttons.
+ASK_SHIM = """(() => {
+  const S = window.sessionStorage;
+  const get = k => { try { return JSON.parse(S.getItem(k) || '[]'); } catch (e) { return []; } };
+  const put = (k, v) => { try { S.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } };
+  const answer = () => {
+    if (window.__askManual) return;
+    const ok = document.querySelector('#sheet-root [data-action="confirm.ok"]');
+    if (!ok || ok.__answered) return;
+    ok.__answered = true;
+    const box = document.querySelector('#sheet-root .asktext');
+    const text = box ? box.textContent : '';
+    put('__asked', get('__asked').concat([text]));
+    const rules = get('__askDismiss');
+    const i = rules.findIndex(r => text.includes(r.has));
+    if (i >= 0 && rules[i].once) { rules.splice(i, 1); put('__askDismiss', rules); }
+    (i >= 0 ? document.querySelector('#sheet-root [data-action="confirm.cancel"]') : ok).click();
+  };
+  new MutationObserver(answer).observe(document, { childList: true, subtree: true });
+})();"""
+def asked(page):
+    try: return page.evaluate("JSON.parse(sessionStorage.getItem('__asked') || '[]')")
+    except Exception: return []
+def ask_dismiss(page, *texts, once=False):
+    page.evaluate("r => sessionStorage.setItem('__askDismiss', JSON.stringify(r))", [{'has': x, 'once': once} for x in texts])
+
 OLD, NEW, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
 os.makedirs(OUT, exist_ok=True)
 SITE = os.path.join(OUT, 'site')
@@ -92,6 +121,10 @@ def realistic(tag):
 
 with sync_playwright() as p:
     browser = p.chromium.launch()
+    _plain_context = browser.new_context
+    def _context_with_ask(*a, **k):
+        c = _plain_context(*a, **k); c.add_init_script(ASK_SHIM); return c
+    browser.new_context = _context_with_ask
     errors = []
     dump = lambda q: q.evaluate("Object.fromEntries(Object.keys(localStorage).map(k => [k, localStorage.getItem(k)]))")
 
@@ -154,8 +187,8 @@ with sync_playwright() as p:
         tab(2)
         q.locator('.row:has-text("личная задача 1 ") input[type=checkbox]').first.check()
         tab(4)
-        q.fill('form[data-form="item.add"] input[name=title] >> nth=0', f'{tag}-новый пункт')
-        q.press('form[data-form="item.add"] input[name=title] >> nth=0', 'Enter')
+        q.fill('form[data-form="item.add"] [name=title] >> nth=0', f'{tag}-новый пункт')
+        q.press('form[data-form="item.add"] [name=title] >> nth=0', 'Enter')
         tab(5)
         with q.expect_download() as dl:
             q.click('main button[data-action="backup.export"]')            # export → last backup date

@@ -7,9 +7,9 @@ import { esc } from './util.js';
 import { t, formatDay, weekdayLong, weekdayShort, dayLong, getLang, LANGS, LANG_NAMES } from './i18n.js';
 import { isoWeekday, addDays } from './dates.js';
 import { ICONS } from './icons.js';
-import { editTaskForm, editEventForm, foldBlock } from './components.js';
+import { editTaskForm, editEventForm, foldBlock, titleField } from './components.js';
 import { seriesEditForm, ruleFields, ruleText, weekdayChips } from './view-tasks.js';
-import { activeProjects, doneLast } from './selectors.js';
+import { activeProjects, doneLast, waitingPeople, groupsOn, liveGroups } from './selectors.js';
 import { listTemplates, categoriesOf, missingBuiltins } from './templates.js';
 import { stockOf, STOCK_ORDER } from './home.js';
 import { getContainer } from './view-lists.js';
@@ -236,7 +236,7 @@ function editSheet(doc, ctx, s) {
   if (s.kind === 'task') {
     const task = find(doc.tasks, s.id);
     if (!task) return '';
-    body = editTaskForm(task) + seriesNote(doc, task) + taskActions(doc, task);
+    body = editTaskForm(task, { groups: groupsOn(doc) ? liveGroups(doc) : null }) + seriesNote(doc, task) + taskActions(doc, task);
   } else if (s.kind === 'event') {
     const e = find(doc.events, s.id);
     if (!e) return '';
@@ -245,8 +245,8 @@ function editSheet(doc, ctx, s) {
     const w = find(doc.waiting, s.id);
     if (!w) return '';
     body = `<form class="editform" data-form="waiting.edit" data-id="${esc(w.id)}" autocomplete="off">
-      <label class="field"><span>${esc(t('wait.what'))}</span><input name="title" value="${esc(w.title)}" required class="grow"></label>
-      <label class="field"><span>${esc(t('wait.from'))}</span><input name="from" value="${esc(w.from || '')}"></label>
+      ${titleField(t('wait.what'), w.title)}
+      <label class="field"><span>${esc(t('wait.from'))}</span><input name="from" value="${esc(w.from || '')}" list="wait-people"></label>${peopleList(doc)}
       <label class="field"><span>${esc(t('wait.followUp'))}</span><input type="date" name="followUp" value="${esc(w.followUp || '')}"></label>
       <label class="field"><span>${esc(t('wait.note'))}</span><input name="note" value="${esc(w.note || '')}"></label>
       <div class="line"><button type="submit" class="primary">${esc(t('btn.save'))}</button><button type="button" data-action="sheet.close">${esc(t('btn.cancel'))}</button></div></form>`;
@@ -259,7 +259,7 @@ function editSheet(doc, ctx, s) {
     const it = c && find(c.items, s.id);
     if (!c || !it) return '';
     body = `<form class="editform" data-form="item.edit" data-coll="${esc(s.coll)}" data-list="${esc(c.id)}" data-item="${esc(it.id)}" autocomplete="off">
-      <label class="field"><span>${esc(t('lists.itemPh'))}</span><input name="title" value="${esc(it.title)}" required class="grow"></label>
+      ${titleField(t('lists.itemPh'), it.title)}
       ${s.coll === 'lists' && c.kind === 'home' ? '' : categoryField(c, it.category)}
       <div class="line"><button type="submit" class="primary">${esc(t('btn.save'))}</button><button type="button" data-action="sheet.close">${esc(t('btn.cancel'))}</button>
         <button type="button" class="quiet danger-text" data-action="item.delete" data-coll="${esc(s.coll)}" data-list="${esc(c.id)}" data-id="${esc(it.id)}">${esc(t('btn.delete'))}</button></div></form>`;
@@ -301,7 +301,7 @@ function prepEditSheet(doc, ctx, s) {
   const it = e && find(e.prep, s.id);
   if (!it) return '';
   return sheet(t('prep.edit'), `<form class="editform" data-form="prep.edit" data-event="${esc(e.id)}" data-id="${esc(it.id)}" autocomplete="off">
-    <label class="field"><span>${esc(t('lists.itemPh'))}</span><input name="title" value="${esc(it.title)}" required class="grow"></label>
+    ${titleField(t('lists.itemPh'), it.title)}
     <div class="line"><button type="submit" class="primary">${esc(t('btn.save'))}</button><button type="button" data-action="prep.back" data-event="${esc(e.id)}">${esc(t('btn.cancel'))}</button>
       <button type="button" class="quiet danger-text" data-action="prep.delete" data-event="${esc(e.id)}" data-id="${esc(it.id)}">${esc(t('btn.delete'))}</button></div></form>`);
 }
@@ -343,10 +343,16 @@ function lossBlock(losses) {
 
 // ---------- creating things ----------
 
-function waitAddSheet() {
+// 0.9.3: names already used, offered while typing «от кого», so one person is always written the same way.
+function peopleList(doc) {
+  const names = waitingPeople(doc);
+  return names.length ? `<datalist id="wait-people">${names.map(n => `<option value="${esc(n)}"></option>`).join('')}</datalist>` : '';
+}
+
+function waitAddSheet(doc) {
   return sheet(t('wait.add'), `<form data-form="wait.add" autocomplete="off">
-    <label class="field"><span>${esc(t('wait.what'))}</span><input name="title" required data-focus class="grow"></label>
-    <label class="field"><span>${esc(t('wait.from'))}</span><input name="from"></label>
+    ${titleField(t('wait.what'), '', 'data-focus')}
+    <label class="field"><span>${esc(t('wait.from'))}</span><input name="from" list="wait-people"></label>${peopleList(doc)}
     <label class="field"><span>${esc(t('wait.followUp'))}</span><input type="date" name="followUp"></label>
     <div class="line"><button type="submit" class="primary">${esc(t('btn.add'))}</button></div></form>`);
 }
@@ -394,7 +400,7 @@ function stockSheet(doc, ctx, s) {
   const btns = STOCK_ORDER.map(k => `<button type="button" class="stockbtn${cur === k ? ' on' : ''}" data-action="stock.set" data-id="${esc(it.id)}" data-stock="${k}" aria-pressed="${cur === k}">${esc(t('stock.' + k))}</button>`).join('');
   return sheet(it.title, `<div class="stockrow">${btns}</div>
     <form class="editform" data-form="item.edit" data-coll="lists" data-list="${esc(h.id)}" data-item="${esc(it.id)}" autocomplete="off">
-      <label class="field"><span>${esc(t('lists.itemPh'))}</span><input name="title" value="${esc(it.title)}" required class="grow"></label>
+      ${titleField(t('lists.itemPh'), it.title)}
       <div class="line"><button type="submit">${esc(t('btn.save'))}</button>
         <button type="button" class="quiet danger-text" data-action="item.delete" data-coll="lists" data-list="${esc(h.id)}" data-id="${esc(it.id)}">${esc(t('btn.delete'))}</button></div></form>`);
 }
@@ -442,6 +448,31 @@ function tplMenu(doc, ctx, s) {
     item('tpl.delete', t('btn.delete'), idAttr(tpl.id), 'danger')]));
 }
 
+// ---------- task groups (0.10.0) ----------
+const findGroup = (doc, id) => liveGroups(doc).find(g => g.id === id) || null;
+
+function groupNewSheet() {
+  return sheet(t('groups.add'), `<form data-form="group.add" autocomplete="off">
+    ${titleField(t('groups.newName'), '', `data-focus placeholder="${esc(t('groups.namePh'))}"`)}
+    <button type="submit" class="primary wide">${esc(t('btn.create'))}</button></form>`);
+}
+function groupAddSheet(doc, ctx, s) {
+  const g = findGroup(doc, s.id);
+  if (!g) return '';
+  return sheet(g.title, `<form data-form="group.addTasks" data-id="${esc(g.id)}" autocomplete="off">
+    <textarea name="text" rows="4" data-focus placeholder="${esc(t('tasks.noDatePh'))}" aria-label="${esc(t('groups.addTask'))}">${esc(s.text || '')}</textarea>
+    <div class="line"><button type="submit" class="primary">${esc(t('btn.add'))}</button></div></form>`, 'sheet-quick');
+}
+function groupMenu(doc, ctx, s) {
+  const g = findGroup(doc, s.id);
+  if (!g) return '';
+  if (s.renaming) {
+    return sheet(t('groups.rename'), `<form data-form="group.rename" data-id="${esc(g.id)}" autocomplete="off">
+      ${titleField(t('groups.field'), g.title, 'data-focus')}<button type="submit" class="primary wide">${esc(t('btn.save'))}</button></form>`);
+  }
+  return sheet(g.title, menu([item('group.renameOpen', t('groups.rename'), idAttr(g.id)), item('group.delete', t('groups.delete'), idAttr(g.id), 'danger')]));
+}
+
 function noDateSheet(doc, ctx, s) {
   return sheet(t('tasks.noDateAdd'), `<form data-form="nodate.add" autocomplete="off">
     <textarea name="text" rows="4" data-focus placeholder="${esc(t('tasks.noDatePh'))}" aria-label="${esc(t('tasks.noDateAdd'))}">${esc(s.text || '')}</textarea>
@@ -459,7 +490,7 @@ function searchSheet(doc, ctx, s) {
 
 function seriesNewSheet(doc, ctx) {
   return sheet(t('recur.add'), `<form data-form="series.add" autocomplete="off">
-    <label class="field"><span>${esc(t('recur.name'))}</span><input name="title" required data-focus class="grow"></label>
+    ${titleField(t('recur.name'), '', 'data-focus')}
     ${ruleFields(null, ctx.today, { withKind: true })}
     <div class="line"><button type="submit" class="primary">${esc(t('recur.add'))}</button></div></form>`);
 }
@@ -486,7 +517,15 @@ function stepSheet(doc, ctx, s) {
   return x ? sheet(g.title, stepBody(g, x)) : ''; // the goal's name on top: which chain this step belongs to
 }
 
+// 0.9.3: a question asked by the app itself (instead of the phone's confirm() window, which iOS may not show).
+function confirmSheet(doc, ctx, s) {
+  return sheet(s.title || t('ask.title'), `<p class="asktext">${esc(s.text)}</p>
+    <button type="button" class="${s.danger ? 'danger' : 'primary'} wide" data-action="confirm.ok">${esc(s.ok)}</button>
+    <button type="button" class="wide" data-action="confirm.cancel">${esc(t('btn.cancel'))}</button>`, 'sheet-ask');
+}
+
 const SHEETS = {
+  confirm: confirmSheet, groupnew: groupNewSheet, groupadd: groupAddSheet, groupmenu: groupMenu,
   repeat: repeatSheet, delrepeat: delRepeatSheet,
   newgoal: newGoalSheet, addsteps: addStepsSheet, goalnote: goalNoteSheet, goalrename: goalRenameSheet, goalmenu: goalMenu, stepedit: stepSheet,
   appmenu: appMenu, quick: quickSheet, taskmenu: taskMenu, eventmenu: eventMenu, waitmenu: waitMenu, seriesmenu: seriesMenu,

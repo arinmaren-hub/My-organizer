@@ -7,6 +7,35 @@ Prints one line per check and saves e2e-v5-results.json."""
 import functools, http.server, json, os, shutil, socketserver, sys, threading, traceback
 from playwright.sync_api import sync_playwright
 
+# 0.9.3: the app asks its questions in its own sheet instead of the browser's confirm() window (iOS may not
+# show that window). Like the dialog handler before, this test helper answers every question «yes» (or «no»
+# for texts listed with ask_dismiss) and records its text, so the older flows run unchanged. Tests of the
+# sheet itself set window.__askManual = true and press its buttons.
+ASK_SHIM = """(() => {
+  const S = window.sessionStorage;
+  const get = k => { try { return JSON.parse(S.getItem(k) || '[]'); } catch (e) { return []; } };
+  const put = (k, v) => { try { S.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } };
+  const answer = () => {
+    if (window.__askManual) return;
+    const ok = document.querySelector('#sheet-root [data-action="confirm.ok"]');
+    if (!ok || ok.__answered) return;
+    ok.__answered = true;
+    const box = document.querySelector('#sheet-root .asktext');
+    const text = box ? box.textContent : '';
+    put('__asked', get('__asked').concat([text]));
+    const rules = get('__askDismiss');
+    const i = rules.findIndex(r => text.includes(r.has));
+    if (i >= 0 && rules[i].once) { rules.splice(i, 1); put('__askDismiss', rules); }
+    (i >= 0 ? document.querySelector('#sheet-root [data-action="confirm.cancel"]') : ok).click();
+  };
+  new MutationObserver(answer).observe(document, { childList: true, subtree: true });
+})();"""
+def asked(page):
+    try: return page.evaluate("JSON.parse(sessionStorage.getItem('__asked') || '[]')")
+    except Exception: return []
+def ask_dismiss(page, *texts, once=False):
+    page.evaluate("r => sessionStorage.setItem('__askDismiss', JSON.stringify(r))", [{'has': x, 'once': once} for x in texts])
+
 SRC, OUT = sys.argv[1], sys.argv[2]
 os.makedirs(OUT, exist_ok=True)
 SITE = os.path.join(OUT, 'site')
@@ -81,6 +110,10 @@ STR = {
 
 with sync_playwright() as p:
     browser = p.chromium.launch()
+    _plain_context = browser.new_context
+    def _context_with_ask(*a, **k):
+        c = _plain_context(*a, **k); c.add_init_script(ASK_SHIM); return c
+    browser.new_context = _context_with_ask
 
     def new_ctx(lang='ru', theme=None):
         c = browser.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True,
@@ -92,12 +125,12 @@ with sync_playwright() as p:
             self.lang = lang
             self.ctx = new_ctx(lang)
             self.pg = self.ctx.new_page()
-            self.errors, self.dialogs, self.requests = [], [], []
+            self.errors, self._dialogs, self.requests = [], [], []
             self.pg.on('pageerror', lambda e: self.errors.append(str(e)))
             self.pg.on('console', lambda m: self.errors.append('console: ' + m.text) if m.type == 'error' else None)
             self.pg.on('request', lambda r: self.requests.append(r.url))
             def on_dialog(d):
-                self.dialogs.append(d.message); d.accept()
+                self._dialogs.append(d.message); d.accept()
             self.pg.on('dialog', on_dialog)
             self.when = when
             self.pg.clock.set_fixed_time(when)
@@ -113,6 +146,9 @@ with sync_playwright() as p:
             if data is None:
                 self.pg.click('[data-action="onboarding.skip"]')
                 self.pg.wait_for_selector('nav#nav button')
+        @property
+        def dialogs(self):
+            return self._dialogs + asked(self.pg)
         def at(self, iso):
             self.when = iso
             self.pg.clock.set_fixed_time(iso)
@@ -390,7 +426,7 @@ with sync_playwright() as p:
         # tap on title opens edit
         s.open_title('Позвонить маме')
         check(L + 'Нажатие на название открывает правку', pg.locator('#sheet-root form[data-form="task.edit"]').count() == 1)
-        pg.fill('#sheet-root input[name=title]', 'Позвонить бабушке'); pg.click('#sheet-root button[type=submit]')
+        pg.fill('#sheet-root [name=title]', 'Позвонить бабушке'); pg.click('#sheet-root button[type=submit]')
         check(L + 'Правка сохраняется, дедлайн цел', [x['deadline'] for x in s.tasks('Позвонить бабушке')] == ['2026-10-20'] and s.no_sheet())
         # long press opens the menu
         box = s.row('Купить хлеб').locator('.ttext').bounding_box()
@@ -449,7 +485,7 @@ with sync_playwright() as p:
         swipe('Три', 90); swipe('Раз', 90)
         check(L + 'Несколько задач с отступом одновременно', all(ind(i) is True for i in 'abc'))
         check(L + 'Отступ один уровень: повторный свайп не углубляет', (swipe('Два', 90), ind('b'))[1] is True and pg.locator('.trow.indent').count() == 3)
-        check(L + 'Нет ручек и значков перетаскивания', pg.locator('.handle, [draggable=true], [data-drag]').count() == 0)
+        check(L + 'Нет ручек и значков перетаскивания (с 0.10.0 задачи двигают удержанием)', pg.locator('.handle, [draggable=true]').count() == 0)
         s.reload()
         check(L + 'Отступ сохраняется после перезапуска', pg.locator('.trow.indent').count() == 3)
         swipe('Два', -90)
@@ -505,7 +541,7 @@ with sync_playwright() as p:
         check(L + 'Отметка пункта сохраняется', next(i for i in l1['items'] if i['id'] == 'i2')['done'] is True)
         # item edit by tap
         pg.locator('#main .row', has_text='Куртка').locator('.ttext').click(); s.wait_sheet()
-        pg.fill('#sheet-root input[name=title]', 'Тёплая куртка'); pg.click('#sheet-root button[type=submit]')
+        pg.fill('#sheet-root [name=title]', 'Тёплая куртка'); pg.click('#sheet-root button[type=submit]')
         check(L + 'Нажатие на пункт открывает правку; название сохранено', 'Тёплая куртка' in pg.inner_text('#main') and s.no_sheet())
         # contextual +
         s.fab(); pg.fill('#sheet-root textarea[name=text]', 'Шарф\nПерчатки'); pg.click('#sheet-root form button[type=submit]')
@@ -662,15 +698,15 @@ with sync_playwright() as p:
         pg.click('#sheet-root [data-action="prep.create"]')
         check(L + 'Создана пустая подготовка (сворачиваемый блок с формой добавления)', pg.locator('#sheet-root [data-fold=prep]').count() == 1 and isinstance(s.events('Врач')[0].get('prep'), list))
         pg.locator('#sheet-root [data-fold=prep] .foldhead').click() if pg.locator('#sheet-root [data-fold=prep] .foldbody').is_hidden() else None
-        pg.fill('#sheet-root form[data-form="prep.add"] input[name=title]', 'Полис'); pg.click('#sheet-root form[data-form="prep.add"] button')
-        pg.fill('#sheet-root form[data-form="prep.add"] input[name=title]', 'Анализы'); pg.click('#sheet-root form[data-form="prep.add"] button')
+        pg.fill('#sheet-root form[data-form="prep.add"] [name=title]', 'Полис'); pg.click('#sheet-root form[data-form="prep.add"] button')
+        pg.fill('#sheet-root form[data-form="prep.add"] [name=title]', 'Анализы'); pg.click('#sheet-root form[data-form="prep.add"] button')
         items = [i['title'] for i in s.events('Врач')[0]['prep'] if not i['deletedAt']]
         check(L + 'Пункты добавляются и сохраняются', items == ['Полис', 'Анализы'], str(items))
         check(L + 'Счётчик «сделано/всего» виден', '0/2' in pg.inner_text('#sheet-root [data-fold=prep] .foldhead'), pg.inner_text('#sheet-root [data-fold=prep] .foldhead'))
         pg.locator('#sheet-root .prow', has_text='Полис').locator('input[type=checkbox]').click()
         check(L + 'Отметка пункта сохраняется, счётчик 1/2', next(i for i in s.events('Врач')[0]['prep'] if i['title'] == 'Полис')['done'] and '1/2' in pg.inner_text('#sheet-root [data-fold=prep] .foldhead'))
         pg.locator('#sheet-root .prow', has_text='Анализы').locator('.ttext').click(); s.wait_sheet()
-        pg.fill('#sheet-root input[name=title]', 'Анализы крови'); pg.click('#sheet-root form[data-form="prep.edit"] button[type=submit]')
+        pg.fill('#sheet-root [name=title]', 'Анализы крови'); pg.click('#sheet-root form[data-form="prep.edit"] button[type=submit]')
         check(L + 'Правка пункта сохраняется, возврат в событие', 'Анализы крови' in pg.inner_text('#sheet-root') and pg.locator('#sheet-root [data-fold=prep]').count() == 1)
         pg.locator('#sheet-root .prow', has_text='Анализы крови').locator('.ttext').click(); s.wait_sheet()
         pg.click('#sheet-root [data-action="prep.delete"]')
@@ -764,7 +800,7 @@ with sync_playwright() as p:
         s.reload()
         check(L + 'После перезапуска в тот же вечер — тоже нет', pg.locator('[data-action="evening.close"]').count() == 0)
         pg.click('[data-action="evening.open"]')
-        pg.fill('form[data-form="evening.add"] input[name=title]', 'Добавлено вечером'); pg.click('form[data-form="evening.add"] button[type=submit]')
+        pg.fill('form[data-form="evening.add"] [name=title]', 'Добавлено вечером'); pg.click('form[data-form="evening.add"] button[type=submit]')
         t = s.tasks('Добавлено вечером')
         check(L + 'Вечер: быстрое добавление на завтра', len(t) == 1 and t[0]['plan'] == {'kind': 'day', 'date': '2026-10-10'})
         s.open_title('Добавлено вечером')
@@ -795,7 +831,7 @@ with sync_playwright() as p:
         check(L + 'Ожидание: раздел самый нижний на «Сегодня»', pg.evaluate("() => { const w = document.querySelector('#waiting-section'); return !!w && !w.nextElementSibling; }"))
         def add(title, frm=None, fu=None):
             pg.click(sec + ' [data-action="wait.new"]'); s.wait_sheet()
-            pg.fill('#sheet-root input[name=title]', title)
+            pg.fill('#sheet-root [name=title]', title)
             if frm: pg.fill('#sheet-root input[name=from]', frm)
             if fu: pg.fill('#sheet-root input[name=followUp]', fu)
             pg.click('#sheet-root form button[type=submit]')
@@ -835,7 +871,7 @@ with sync_playwright() as p:
         pg.click('[data-fold=recurring] .foldhead')
         pg.click('[data-fold=recurring] [data-action="series.new"]'); s.wait_sheet()
         f = 'form[data-form="series.add"]'
-        pg.fill(f + ' input[name=title]', 'Зал')
+        pg.fill(f + ' [name=title]', 'Зал')
         pg.fill(f + ' input[name=interval]', '1'); pg.select_option(f + ' select[name=freq]', 'weekly'); pg.select_option(f + ' select[name=mode]', 'fixed')
         pg.fill(f + ' input[name=startDate]', '2026-09-25')
         pg.click(f + ' button[type=submit]')
@@ -861,7 +897,7 @@ with sync_playwright() as p:
         check(L + 'Перезапуск не создаёт дублей', len([x for x in s.doc()['tasks'] if x['seriesId']]) == 6)
         s.tab('tasks'); pg.click('[data-fold=recurring] .foldhead') if pg.locator('[data-fold=recurring] .foldbody').is_hidden() else None
         pg.click('[data-fold=recurring] [data-action="series.new"]'); s.wait_sheet()
-        pg.fill(f + ' input[name=title]', 'Полить цветы')
+        pg.fill(f + ' [name=title]', 'Полить цветы')
         pg.fill(f + ' input[name=interval]', '3'); pg.select_option(f + ' select[name=freq]', 'daily'); pg.select_option(f + ' select[name=mode]', 'completion')
         pg.fill(f + ' input[name=startDate]', '2026-10-30')
         pg.click(f + ' button[type=submit]')
@@ -903,7 +939,7 @@ with sync_playwright() as p:
         check(L + 'Второй список из шаблона снова без отметок', all(not i['done'] for i in l2['items']))
         # edit and delete an item
         pg.locator('#main .foldbody:visible .row').first.locator('.ttext').click(); s.wait_sheet()
-        pg.fill('#sheet-root input[name=title]', 'Изменённый пункт'); pg.click('#sheet-root form button[type=submit]')
+        pg.fill('#sheet-root [name=title]', 'Изменённый пункт'); pg.click('#sheet-root form button[type=submit]')
         check(L + 'Пункт списка можно править', any(i['title'] == 'Изменённый пункт' for l in s.doc()['lists'] for i in l['items']))
         pg.locator('#main .row', has_text='Изменённый пункт').locator('.ttext').click(); s.wait_sheet()
         pg.click('#sheet-root [data-action="item.delete"]')
@@ -1139,10 +1175,10 @@ with sync_playwright() as p:
         s = Session(lang, data=d); pg = s.pg
         s.tab('calendar'); pg.click('.cal-grid button[data-date="2026-10-09"]')
         s.menu_item('Врач', S['edit'])
-        pg.fill('#sheet-root input[name=title]', 'Врач-новое')
+        pg.fill('#sheet-root [name=title]', 'Врач-новое')
         pg.fill('#sheet-root input[name=end]', '2026-10-09T10:00')   # before the start: refused
         pg.click('#sheet-root form[data-form="event.edit"] button[type=submit]'); pg.wait_for_timeout(150)
-        check(L + 'Отказ при сохранении: лист остался, набранный текст не потерян', not s.no_sheet() and pg.input_value('#sheet-root input[name=title]') == 'Врач-новое' and pg.input_value('#sheet-root input[name=end]') == '2026-10-09T10:00')
+        check(L + 'Отказ при сохранении: лист остался, набранный текст не потерян', not s.no_sheet() and pg.input_value('#sheet-root [name=title]') == 'Врач-новое' and pg.input_value('#sheet-root input[name=end]') == '2026-10-09T10:00')
         check(L + 'Отказ при сохранении: понятное сообщение об ошибке, данные не тронуты', pg.locator('#banners .banner').count() >= 1 and s.events('Врач') != [])
         pg.fill('#sheet-root input[name=end]', '2026-10-09T16:00')
         pg.click('#sheet-root form[data-form="event.edit"] button[type=submit]')
@@ -1151,7 +1187,7 @@ with sync_playwright() as p:
         s.tab('lists'); s.fab(); pg.click('#sheet-root [data-action="tpl.manage"]')
         pg.locator('#main .row', has_text='Супермаркет' if lang == 'ru' else 'Supermarket').locator('.ttext').click()
         pg.locator('#main .foldbody:visible .row').first.locator('.ttext').click(); s.wait_sheet()
-        pg.fill('#sheet-root input[name=title]', 'Мой пункт'); pg.click('#sheet-root form button[type=submit]')
+        pg.fill('#sheet-root [name=title]', 'Мой пункт'); pg.click('#sheet-root form button[type=submit]')
         tp = [x for x in s.doc()['templates'] if x['base'] == 'supermarket']
         check(L + 'Правка пункта встроенного шаблона проходит сразу, копия одна', len(tp) == 1 and any(i['title'] == 'Мой пункт' for i in tp[0]['items']), str([x['base'] for x in s.doc()['templates']]))
         check(L + 'Нет ошибок страницы', not s.errors, str(s.errors[:2]))

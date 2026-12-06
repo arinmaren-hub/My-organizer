@@ -3,8 +3,8 @@
 
 import { esc } from './util.js';
 import { t, formatDay, weekdayShort } from './i18n.js';
-import { tasksScreen, activeSeries } from './selectors.js';
-import { taskRow, empty, foldBlock, moreButton } from './components.js';
+import { tasksScreen, activeSeries, groupsOn, groupOf, tasksByGroup } from './selectors.js';
+import { taskRow, empty, foldBlock, moreButton, titleField } from './components.js';
 import { SERIES_FREQS } from './schema.js';
 import { seriesHistory } from './recur.js';
 import { ICONS } from './icons.js';
@@ -51,7 +51,7 @@ export function ruleFields(s, today, { withKind = false } = {}) {
 export function seriesEditForm(doc, s, today) {
   const hist = seriesHistory(doc, s.id).slice(0, 15);
   return `<form class="editform" data-form="series.edit" data-id="${esc(s.id)}" autocomplete="off">
-      <label class="field"><span>${esc(t('recur.name'))}</span><input name="title" value="${esc(s.title)}" required class="grow"></label>
+      ${titleField(t('recur.name'), s.title)}
       ${ruleFields(s, today)}
       <label class="line"><input type="checkbox" name="applyOpen" checked> <span>${esc(t('recur.applyOpen'))}</span></label>
       <div class="line"><button type="submit" class="primary">${esc(t('btn.save'))}</button><button type="button" data-action="sheet.close">${esc(t('btn.cancel'))}</button></div>
@@ -81,16 +81,52 @@ function recurring(doc, today) {
     { count: list.length ? String(list.length) : null, cls: 'recurring' });
 }
 
+// 0.10.0: with task groups switched on, a task's group is named under its title.
+let groupNote = () => '';
+const row = (x, drag) => taskRow(x, { drag, note: groupNote(x) });
+
 function groupRows(g) {
   const head = g.kind === 'week' ? t('plan.week', { day: { $day: g.date } }) : formatDay(g.date);
-  return `<h3 class="sub">${esc(head)}</h3>${g.tasks.map(x => taskRow(x)).join('')}`;
+  return `<h3 class="sub">${esc(head)}</h3>${g.tasks.map(x => row(x, `${g.kind}:${g.date}`)).join('')}`;
+}
+
+// 0.10.0: «По группам» — every group (open by default) with its unfinished tasks and their dates, then the tasks
+// without a group. Holding a task moves it inside its group. Only shown when groups are switched on.
+function byGroup(doc, ctx) {
+  const { groups, none } = tasksByGroup(doc, ctx.today);
+  let h = groups.length ? '' : empty(t('groups.emptyAll'));
+  for (const { group, tasks } of groups) {
+    const gid = esc(group.id);
+    const body = (tasks.length ? tasks.map(x => taskRow(x, { plan: true, drag: `g:${group.id}` })).join('') : empty(t('groups.empty'))) +
+      `<div class="line grpacts"><button type="button" class="quiet" data-action="group.addOpen" data-id="${gid}">＋ ${esc(t('groups.addTask'))}</button>
+        <button type="button" class="quiet" data-action="group.menu" data-id="${gid}">${esc(t('groups.more'))}</button></div>`;
+    h += foldBlock(`grp:${group.id}`, group.title, body, { count: String(tasks.length), defaultOpen: true, cls: 'grp' });
+  }
+  if (none.length) h += foldBlock('grp:none', t('groups.none'), none.map(x => taskRow(x, { plan: true, drag: 'g:none' })).join(''), { count: String(none.length), defaultOpen: true, cls: 'grp' });
+  return h + `<button type="button" class="linkrow" data-action="group.newOpen"><span class="grow">${esc(t('groups.add'))}</span>${ICONS.plus}</button>`;
+}
+
+function viewSwitch(by) {
+  const b = (v, key) => `<button type="button" data-action="tasks.by" data-v="${v}"${by === v ? ' class="on"' : ''} aria-pressed="${by === v}">${esc(t(key))}</button>`;
+  return `<div class="line tasks-by"><div class="seg" role="group" aria-label="${esc(t('groups.view'))}">${b('date', 'groups.byDate')}${b('group', 'groups.byGroup')}</div></div>`;
 }
 
 export function renderTasks(doc, ctx) {
+  const on = groupsOn(doc);
+  groupNote = on ? x => { const g = groupOf(doc, x); return g ? g.title : ''; } : () => '';
+  const by = on && ctx.store && ctx.store.device().tasksBy === 'group' ? 'group' : 'date';
+  const top = on ? viewSwitch(by) : '';
+  if (by === 'group') {
+    const ns = nextSteps(doc);
+    const goalSteps = ns.length ? foldBlock('goalsteps', t('tasks.goalSteps'),
+      `<p class="muted small">${esc(t('tasks.goalStepsHint'))}</p>${ns.map(x => stepRow(x.goal, x.step, { inTasks: true })).join('')}`,
+      { count: String(ns.length), cls: 'goalsteps' }) : '';
+    return top + byGroup(doc, ctx) + goalSteps + recurring(doc, ctx.today);
+  }
   const scr = tasksScreen(doc, ctx.today);
   const noDate = `<section class="group nodate"><h2>${esc(t('tasks.none'))}${scr.none.length ? ` <span class="count">${scr.none.length}</span>` : ''}
       <button type="button" class="h2-plus" data-action="nodate.open" aria-label="${esc(t('tasks.noDateAdd'))}">${ICONS.plus}</button></h2>
-      ${scr.none.length ? scr.none.map(x => taskRow(x)).join('') : empty(t('tasks.noDateEmpty'))}</section>`;
+      ${scr.none.length ? scr.none.map(x => row(x, 'none')).join('') : empty(t('tasks.noDateEmpty'))}</section>`;
   // 0.7.0: the next unfinished step of every goal in work, folded by default (one calm line with a count), so the goals
   // are not forgotten but do not press. Steps have no dates: nothing here ever becomes overdue or a «tail».
   const ns = nextSteps(doc);
@@ -99,10 +135,10 @@ export function renderTasks(doc, ctx) {
     { count: String(ns.length), cls: 'goalsteps' }) : '';
   const weekCount = scr.week.days.reduce((n, g) => n + g.tasks.length, 0) + scr.week.noDay.length;
   const weekBody = scr.week.days.map(groupRows).join('') +
-    (scr.week.noDay.length ? `<h3 class="sub">${esc(t('tasks.weekNoDay'))}</h3>${scr.week.noDay.map(x => taskRow(x)).join('')}` : '');
+    (scr.week.noDay.length ? `<h3 class="sub">${esc(t('tasks.weekNoDay'))}</h3>${scr.week.noDay.map(x => row(x, 'week')).join('')}` : '');
   const week = `<section class="group thisweek"><h2>${esc(t('tasks.thisWeek'))}${weekCount ? ` <span class="count">${weekCount}</span>` : ''}</h2>
       ${weekBody || empty(t('tasks.weekEmpty'))}</section>`;
   const later = foldBlock('later', t('tasks.later'), scr.later.length ? scr.later.map(groupRows).join('') : empty(t('tasks.laterEmpty')),
     { count: scr.laterCount ? String(scr.laterCount) : null, cls: 'later' });
-  return noDate + week + goalSteps + later + recurring(doc, ctx.today);
+  return top + noDate + week + goalSteps + later + recurring(doc, ctx.today);
 }

@@ -3,6 +3,7 @@
 
 import { esc } from './util.js';
 import { t, LANGS, LANG_NAMES } from './i18n.js';
+import { groupsOn } from './selectors.js';
 
 const APPEARANCE = [
   ['light', 'set.light', 'set.lightHint'],
@@ -60,10 +61,21 @@ function eveningSection(ep) {
     </section>`;
 }
 
+// 0.10.0: task groups, an optional feature (off until switched on here).
+function groupsSection(doc) {
+  return `
+    <section class="card">
+      <h2>${esc(t('groups.title'))}</h2>
+      <label class="line"><input type="checkbox" data-action="groups.toggle" ${groupsOn(doc) ? 'checked' : ''}> <span>${esc(t('groups.enable'))}</span></label>
+      <p class="muted small">${esc(t('groups.hint'))}</p>
+    </section>`;
+}
+
 export function renderSettings(doc, ctx) {
   return `
     ${daySection(doc.settings.day)}
     ${eveningSection(doc.settings.eveningPreview)}
+    ${groupsSection(doc)}
     <section class="card">
       <h2>${esc(t('set.language'))}</h2>
       ${languageChoices(ctx.language)}

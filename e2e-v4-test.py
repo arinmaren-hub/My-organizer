@@ -9,6 +9,35 @@ Prints one line per check and saves e2e-v4-results.json."""
 import functools, http.server, json, os, shutil, socketserver, sys, threading, traceback
 from playwright.sync_api import sync_playwright
 
+# 0.9.3: the app asks its questions in its own sheet instead of the browser's confirm() window (iOS may not
+# show that window). Like the dialog handler before, this test helper answers every question «yes» (or «no»
+# for texts listed with ask_dismiss) and records its text, so the older flows run unchanged. Tests of the
+# sheet itself set window.__askManual = true and press its buttons.
+ASK_SHIM = """(() => {
+  const S = window.sessionStorage;
+  const get = k => { try { return JSON.parse(S.getItem(k) || '[]'); } catch (e) { return []; } };
+  const put = (k, v) => { try { S.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } };
+  const answer = () => {
+    if (window.__askManual) return;
+    const ok = document.querySelector('#sheet-root [data-action="confirm.ok"]');
+    if (!ok || ok.__answered) return;
+    ok.__answered = true;
+    const box = document.querySelector('#sheet-root .asktext');
+    const text = box ? box.textContent : '';
+    put('__asked', get('__asked').concat([text]));
+    const rules = get('__askDismiss');
+    const i = rules.findIndex(r => text.includes(r.has));
+    if (i >= 0 && rules[i].once) { rules.splice(i, 1); put('__askDismiss', rules); }
+    (i >= 0 ? document.querySelector('#sheet-root [data-action="confirm.cancel"]') : ok).click();
+  };
+  new MutationObserver(answer).observe(document, { childList: true, subtree: true });
+})();"""
+def asked(page):
+    try: return page.evaluate("JSON.parse(sessionStorage.getItem('__asked') || '[]')")
+    except Exception: return []
+def ask_dismiss(page, *texts, once=False):
+    page.evaluate("r => sessionStorage.setItem('__askDismiss', JSON.stringify(r))", [{'has': x, 'once': once} for x in texts])
+
 SRC, OUT = sys.argv[1], sys.argv[2]
 os.makedirs(OUT, exist_ok=True)
 SITE = os.path.join(OUT, 'site')
@@ -77,6 +106,10 @@ STR = {
 
 with sync_playwright() as p:
     browser = p.chromium.launch()
+    _plain_context = browser.new_context
+    def _context_with_ask(*a, **k):
+        c = _plain_context(*a, **k); c.add_init_script(ASK_SHIM); return c
+    browser.new_context = _context_with_ask
 
     def new_ctx(lang='ru', theme=None):
         c = browser.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True,
@@ -88,12 +121,12 @@ with sync_playwright() as p:
             self.lang = lang
             self.ctx = new_ctx(lang)
             self.pg = self.ctx.new_page()
-            self.errors, self.dialogs, self.requests = [], [], []
+            self.errors, self._dialogs, self.requests = [], [], []
             self.pg.on('pageerror', lambda e: self.errors.append(str(e)))
             self.pg.on('console', lambda m: self.errors.append('console: ' + m.text) if m.type == 'error' else None)
             self.pg.on('request', lambda r: self.requests.append(r.url))
             def on_dialog(d):
-                self.dialogs.append(d.message); d.accept()
+                self._dialogs.append(d.message); d.accept()
             self.pg.on('dialog', on_dialog)
             self.pg.clock.set_fixed_time(when)
             self.pg.goto(BASE + 'tests.css')
@@ -108,6 +141,9 @@ with sync_playwright() as p:
             if data is None:
                 self.pg.click('[data-action="onboarding.skip"]')
                 self.pg.wait_for_selector('nav button')
+        @property
+        def dialogs(self):
+            return self._dialogs + asked(self.pg)
         def at(self, iso):
             self.pg.clock.set_fixed_time(iso)
             self.pg.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
@@ -195,7 +231,7 @@ with sync_playwright() as p:
         row = pg.locator('.row', has_text='просто дело' if lang == 'ru' else 'plain thing').first
         row.locator('[data-action="edit.open"]').click()
         ef = 'form[data-form="task.edit"]'
-        pg.fill(ef + ' input[name=title]', 'Изменённое дело')
+        pg.fill(ef + ' [name=title]', 'Изменённое дело')
         pg.select_option(ef + ' select[name=kind]', 'day')
         check(L + 'Правка: поле даты и времени появляются для «На день»', pg.is_visible(ef + ' input[name=date]') and pg.is_visible(ef + ' input[name=time]'))
         pg.fill(ef + ' input[name=date]', '2026-10-20'); pg.fill(ef + ' input[name=time]', '08:45'); pg.fill(ef + ' input[name=deadline]', '2026-10-25')
@@ -211,13 +247,13 @@ with sync_playwright() as p:
         check(L + 'Перенос на другую дату не меняет дедлайн', t['plan']['date'] == '2026-11-02' and t['deadline'] == '2026-10-25', str(t))
         # cancel edit
         pg.locator('.row', has_text='Изменённое дело').locator('[data-action="edit.open"]').click()
-        pg.fill(ef + ' input[name=title]', 'не сохранять')
+        pg.fill(ef + ' [name=title]', 'не сохранять')
         pg.click('[data-action="edit.cancel"]')
         check(L + 'Отмена правки ничего не меняет', 'не сохранять' not in s.text() and 'Изменённое дело' in s.text())
         # empty title rejected
         pg.locator('.row', has_text='Изменённое дело').locator('[data-action="edit.open"]').click()
-        pg.fill(ef + ' input[name=title]', '   ')
-        pg.evaluate("document.querySelector('form[data-form=\"task.edit\"] input[name=title]').removeAttribute('required')")
+        pg.fill(ef + ' [name=title]', '   ')
+        pg.evaluate("document.querySelector('form[data-form=\"task.edit\"] [name=title]').removeAttribute('required')")
         pg.click(ef + ' button[type=submit]')
         check(L + 'Правка: пустое название отклонено с сообщением, данные целы', pg.locator('.banner.error').count() >= 1 and [t for t in s.doc()['tasks'] if t['title'] == 'Изменённое дело'])
         check(L + 'Нет ошибок страницы', not s.errors, str(s.errors[:2]))
@@ -254,15 +290,15 @@ with sync_playwright() as p:
         check(L + 'День: дедлайн и событие 14-го', 'Задача 10-го' in pg.inner_text('#day-panel') and 'Экзамен' in pg.inner_text('#day-panel'))
         # add task / event to selected date
         pg.locator('.cal-grid button[data-date="2026-10-16"]').click()
-        pg.fill('form[data-form="cal.add"] input[name=title]', 'Новая задача 16')
+        pg.fill('form[data-form="cal.add"] [name=title]', 'Новая задача 16')
         pg.click('form[data-form="cal.add"] button[value=task]')
         t = [t for t in s.doc()['tasks'] if t['title'] == 'Новая задача 16']
         check(L + 'Календарь: задача добавлена на выбранную дату', len(t) == 1 and t[0]['plan'] == {'kind': 'day', 'date': '2026-10-16'}, str(t))
         check(L + 'Календарь: после добавления выбранная дата осталась', pg.locator('.cal-grid button.day.sel').get_attribute('data-date') == '2026-10-16')
-        pg.fill('form[data-form="cal.add"] input[name=title]', 'Приём у врача')
+        pg.fill('form[data-form="cal.add"] [name=title]', 'Приём у врача')
         pg.click('form[data-form="cal.add"] button[value=event]')
         check(L + 'Календарь: событие без времени отклонено с сообщением', pg.locator('.banner.error').count() >= 1 and not [e for e in s.doc()['events'] if e['title'] == 'Приём у врача'])
-        pg.fill('form[data-form="cal.add"] input[name=title]', 'Приём у врача')
+        pg.fill('form[data-form="cal.add"] [name=title]', 'Приём у врача')
         pg.fill('form[data-form="cal.add"] input[name=time]', '11:20')
         pg.click('form[data-form="cal.add"] button[value=event]')
         ev = [e for e in s.doc()['events'] if e['title'] == 'Приём у врача']
@@ -390,7 +426,7 @@ with sync_playwright() as p:
         check(L + 'После перезапуска приложения в тот же вечер — тоже нет', pg.locator('[data-action="evening.close"]').count() == 0)
         # quick add for tomorrow from the evening screen
         pg.click('[data-action="evening.open"]')
-        pg.fill('form[data-form="evening.add"] input[name=title]', 'Добавлено вечером')
+        pg.fill('form[data-form="evening.add"] [name=title]', 'Добавлено вечером')
         pg.click('form[data-form="evening.add"] button[type=submit]')
         t = [t for t in s.doc()['tasks'] if t['title'] == 'Добавлено вечером']
         check(L + 'Вечер: быстрое добавление на завтра', len(t) == 1 and t[0]['plan'] == {'kind': 'day', 'date': '2026-10-10'})
@@ -421,13 +457,13 @@ with sync_playwright() as p:
         s = Session(lang)
         pg = s.pg
         form = 'form[data-form="wait.add"]'
-        pg.fill(form + ' input[name=title]', 'Ответ от декана')
+        pg.fill(form + ' [name=title]', 'Ответ от декана')
         pg.fill(form + ' input[name=from]', 'Иванов')
         pg.fill(form + ' input[name=followUp]', '2026-10-09')
         pg.click(form + ' button[type=submit]')
         w = s.doc()['waiting']
         check(L + 'Ожидание: добавлено с «от кого» и датой напоминания', len(w) == 1 and w[0]['from'] == 'Иванов' and w[0]['followUp'] == '2026-10-09', str(w))
-        pg.fill(form + ' input[name=title]', 'Посылка')
+        pg.fill(form + ' [name=title]', 'Посылка')
         pg.click(form + ' button[type=submit]')
         check(L + 'Ожидание: достаточно названия', len(s.doc()['waiting']) == 2 and s.doc()['waiting'][1]['followUp'] is None)
         sections = pg.locator('main > section.card')
@@ -463,7 +499,7 @@ with sync_playwright() as p:
         pg.click('main details:has(form[data-form="series.add"]) > summary')
         f = 'form[data-form="series.add"]'
         # fixed weekly series started two weeks ago → unconfirmed repeats, never marked missed
-        pg.fill(f + ' input[name=title]', 'Зал')
+        pg.fill(f + ' [name=title]', 'Зал')
         pg.fill(f + ' input[name=interval]', '1'); pg.select_option(f + ' select[name=freq]', 'weekly'); pg.select_option(f + ' select[name=mode]', 'fixed')
         pg.fill(f + ' input[name=startDate]', '2026-09-25')
         pg.click(f + ' button[type=submit]')
@@ -492,7 +528,7 @@ with sync_playwright() as p:
         # completion-based
         s.tab('tasks')
         pg.click('main details:has(form[data-form="series.add"]) > summary')
-        pg.fill(f + ' input[name=title]', 'Полить цветы')
+        pg.fill(f + ' [name=title]', 'Полить цветы')
         pg.fill(f + ' input[name=interval]', '3'); pg.select_option(f + ' select[name=freq]', 'daily'); pg.select_option(f + ' select[name=mode]', 'completion')
         pg.fill(f + ' input[name=startDate]', '2026-10-30')
         pg.click(f + ' button[type=submit]')
@@ -533,7 +569,7 @@ with sync_playwright() as p:
         # edit item in list
         card = 'section.card:has(h2:text-is("%s"))' % lists[0]['name']
         pg.locator(card + ' .row').first.locator('[data-action="edit.open"]').click()
-        pg.fill('form[data-form="item.edit"] input[name=title]', 'Изменённый пункт')
+        pg.fill('form[data-form="item.edit"] [name=title]', 'Изменённый пункт')
         pg.click('form[data-form="item.edit"] button[type=submit]')
         check(L + 'Пункт списка можно править', any(i['title'] == 'Изменённый пункт' for i in s.doc()['lists'][0]['items']))
         pg.locator(card + ' .row', has_text='Изменённый пункт').locator('[data-action="item.delete"]').click()
@@ -541,7 +577,7 @@ with sync_playwright() as p:
         # edit template (built-in -> own record)
         pg.locator('[data-action="tpl.edit"]').nth(1).click()
         ed = '#template-editor'
-        pg.fill(ed + ' form[data-form="item.add"] input[name=title]', 'Зонт')
+        pg.fill(ed + ' form[data-form="item.add"] [name=title]', 'Зонт')
         pg.fill(ed + ' form[data-form="item.add"] input[name=category]', 'Другое' if lang == 'ru' else 'Other')
         pg.click(ed + ' form[data-form="item.add"] button[type=submit]')
         tpls = s.doc()['templates']
