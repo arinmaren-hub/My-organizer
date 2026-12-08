@@ -362,3 +362,11 @@ html.dragging * { cursor: grabbing; }
 .tasks-by { margin: 2px 0 6px; }
 .fold.grp .grpacts { margin: 2px 0 8px; }
 .fold.grp .grpacts .quiet { min-height: 36px; }
+
+/* ---- 0.10.1 ---- */
+/* text fields: no focus ring (owner: the ring was cut off at the edges of a panel; the caret shows the focus) */
+input:not([type="checkbox"]):not([type="radio"]):focus-visible, textarea:focus-visible, select:focus-visible { outline: none; }
+/* a screen with «‹ Назад» follows the finger when swiped to the right */
+#main.swipe-back { transition: none; }
+#main.swipe-back-anim { transition: transform .2s ease-out, opacity .2s ease-out; }
+

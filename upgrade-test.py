@@ -53,6 +53,8 @@ shutil.rmtree(SITE, ignore_errors=True)
 shutil.copytree(OLD, SITE)
 ver = lambda d: re.search(r"APP_VERSION = '([^']+)'", open(os.path.join(d, 'version.js'), encoding='utf-8').read()).group(1)
 OLD_V, NEW_V = ver(OLD), ver(NEW)
+# versions are compared as numbers (0.10 comes after 0.9), never as text
+vt = lambda v: tuple(int(x) for x in v.split('.'))
 # Same data format (schema) in both versions → no migration: no copy «before migration», the old window keeps working.
 # Different (0.6.0: 4 → 5, 0.7.0: → 6, 0.8.0: → 7) → migration with a rollback copy, old windows become read-only.
 schema = lambda d: int(re.search(r"SCHEMA_VERSION = (\d+)", open(os.path.join(d, 'schema.js'), encoding='utf-8').read()).group(1))
@@ -149,12 +151,12 @@ with sync_playwright() as p:
         if q.locator('[data-action="onboarding.skip"]').count():      # 0.3.0 asks about the day first
             q.click('[data-action="onboarding.skip"]')
             q.wait_for_selector('nav button')
-        if OLD_V >= '0.5':                                             # 0.5.x: four tabs, «＋» sheets, ⚙ menu
+        if vt(OLD_V) >= vt('0.5'):                                             # 0.5.x: four tabs, «＋» sheets, ⚙ menu
             q.click('#fab'); q.wait_for_selector('#sheet-root textarea[name=text]')
             q.fill('#sheet-root textarea[name=text]', f'{tag}-добавлена в {OLD_V}')
             q.click('#sheet-root form[data-form="task.quickAdd"] button[type=submit]')   # first change today → daily copy
             q.click('nav [data-tab="tasks"]')
-            if OLD_V >= '0.6':   # 0.6.0 shows current work only (past weeks are «Хвосты») and a ticked task leaves the screen
+            if vt(OLD_V) >= vt('0.6'):   # 0.6.0 shows current work only (past weeks are «Хвосты») and a ticked task leaves the screen
                 q.locator('.row:has-text("личная задача 5 ") input[type=checkbox]').first.click()
             else:
                 q.locator('.row:has-text("личная задача 1 ") input[type=checkbox]').first.check()
@@ -273,7 +275,7 @@ with sync_playwright() as p:
                   and sum(bool(t['deletedAt']) for t in new['tasks']) == sum(bool(t['deletedAt']) for t in old['tasks']) and new['events'][0]['repeat'] == old['events'][0]['repeat'])
             rb = json.loads(after.get('organizer:rollback') or '[]')
             mig = [c for c in rb if c['reason'] == 'before-migration']
-            n_mig = 1 if OLD_V < '0.3' else 2        # 0.3.0 already made its own copy when it moved schema 2 → 3
+            n_mig = 1 if vt(OLD_V) < vt('0.3') else 2        # 0.3.0 already made its own copy when it moved schema 2 → 3
             mig.sort(key=lambda c: c['at'])
             if SAME:
                 old_rb = json.loads(before.get('organizer:rollback') or '[]')
@@ -290,7 +292,7 @@ with sync_playwright() as p:
             check(f'{tag}: оформление и сведения устройства не тронуты',
                   after.get('organizer:appearance') == before.get('organizer:appearance') and json.loads(after['organizer:device']).get('lastBackupAt') == json.loads(before['organizer:device']).get('lastBackupAt'))
             check(f'{tag}: сообщение «Данные переведены в новый формат»' if not SAME else f'{tag}: сообщения о переводе данных нет (формат не менялся)', ('переведены в новый формат' in P['banners']) != SAME, P['banners'][:200])
-            check(f'{tag}: вопросы о дне: после обновления с 0.2.x задаются один раз, с 0.3.0 не повторяются', P['onboarding'] == (OLD_V < '0.3'))
+            check(f'{tag}: вопросы о дне: после обновления с 0.2.x задаются один раз, с 0.3.0 не повторяются', P['onboarding'] == (vt(OLD_V) < vt('0.3')))
             other = 'B' if tag == 'A' else 'A'
             check(f'{tag}: в хранилище нет ни одной записи другого человека', f'{other}-личная' not in json.dumps(after, ensure_ascii=False) and f'{other}-' not in after['organizer:data'])
 
@@ -299,11 +301,11 @@ with sync_playwright() as p:
         w = people['A']['old_window']
         disk = w.evaluate("localStorage.getItem('organizer:data')")
         w.evaluate("window.dispatchEvent(new StorageEvent('storage', { key: 'organizer:data' }))")
-        if OLD_V >= '0.5' and not SAME:
+        if vt(OLD_V) >= vt('0.5') and not SAME:
             # the old window noticed the newer data and went read-only: its «＋» is gone, so nothing can be typed in
             w.wait_for_timeout(300)
             check('Старое окно: кнопка «＋» скрыта (только чтение)', not w.locator('#fab').is_visible())
-        elif OLD_V >= '0.5':
+        elif vt(OLD_V) >= vt('0.5'):
             # same data format: the old window keeps working; what it writes must not wipe anything
             w.wait_for_timeout(300)
             w.click('#fab'); w.wait_for_selector('#sheet-root textarea'); w.wait_for_timeout(260)
@@ -324,7 +326,7 @@ with sync_playwright() as p:
     @step('После вопросов о дне и повторного запуска')
     def _():
         A, B = people['A']['page'], people['B']['page']
-        if OLD_V < '0.3':
+        if vt(OLD_V) < vt('0.3'):
             A.click('[data-action="onboarding.skip"]')
             B.fill('input[name=bed]', '00:30')
             B.click('form[data-form="onboarding.save"] button[type=submit]')
@@ -337,8 +339,8 @@ with sync_playwright() as p:
             check(f'{tag}: записи по-прежнему совпадают с данными {OLD_V}' + (' (плюс записанное старым окном)' if SAME and tag == 'A' else ''),
                   all(t in new['tasks'] for t in old['tasks']) if (SAME and tag == 'A') else records(new) == records(old))
             rb = json.loads(after['organizer:rollback'])
-            check(f'{tag}: копия перед обновлением не дублируется при перезапуске', SAME or sum(c['reason'] == 'before-migration' for c in rb) == (1 if OLD_V < '0.3' else 2))
-        if OLD_V < '0.3':
+            check(f'{tag}: копия перед обновлением не дублируется при перезапуске', SAME or sum(c['reason'] == 'before-migration' for c in rb) == (1 if vt(OLD_V) < vt('0.3') else 2))
+        if vt(OLD_V) < vt('0.3'):
             check('B: конец дня = время сна (00:30)', json.loads(dump(B)['organizer:data'])['settings']['day']['cutoff'] == '00:30')
 
     @step('Откат к данным до обновления')
@@ -355,7 +357,7 @@ with sync_playwright() as p:
             check('Тот же формат: раздел автокопий открывается, копии доступны для восстановления', q.locator('button[data-action="snapshot.restore"]').count() >= 1)
             return
         row = q.locator('.row:has-text("перед обновлением формата данных")')
-        check('В «Автокопиях» видна копия «перед обновлением формата данных»', row.count() == (1 if OLD_V < '0.3' else 2))
+        check('В «Автокопиях» видна копия «перед обновлением формата данных»', row.count() == (1 if vt(OLD_V) < vt('0.3') else 2))
         row.first.locator('button[data-action="snapshot.restore"]').click()
         new = json.loads(q.evaluate("localStorage.getItem('organizer:data')"))
         old = json.loads(people['A']['before']['organizer:data'])

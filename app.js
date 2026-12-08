@@ -460,12 +460,14 @@ function setLanguage(code) {
 
 // ---------- personal planning day ----------
 
-function finishDay() {
+// `after` (0.10.1): what to do once the day is finished (from «Вечер»: go to «Сегодня», now the next day).
+function finishDay(after = null) {
   const day = store.naturalToday();
   const until = dayWindow(day, store.doc.settings.day.cutoff).end;
   ask(t('confirm.finishDay', { day: { $day: day }, next: { $day: addDays(day, 1) }, until: { $dt: until } }), () => {
     const res = store.finishDay();
     if (!res.ok && !res.already) store.notify('warn', 'notice.finishNotSaved');
+    else if (after) after();
   }, { title: t('day.finish'), ok: t('day.finish') });
 }
 
@@ -946,7 +948,7 @@ const CLICK = {
   },
   'occ.confirm': el => A.confirmOccurrence(store, el.dataset.id, el.dataset.how),
   'evening.open': () => openEvening(false),
-  'evening.close': () => goBack(),
+  'evening.finish': () => finishDay(() => { ui.prev = 'today'; goBack(); }),
 
   // waiting for others
   'wait.resolve': el => shut(() => A.resolveWaiting(store, el.dataset.id, true)),
@@ -1306,6 +1308,7 @@ function endGesture() {
 
 document.addEventListener('pointerdown', e => {
   if (ui.sheet || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (e.pointerType === 'touch' && e.clientX < BACK_EDGE && canGoBack()) return; // 0.10.1: the left edge swipes back
   const row = e.target.closest && e.target.closest(ROW_SEL);
   // a row that can be moved by holding it (0.10.0: tasks) keeps only the swipe here; holding it lifts it (below)
   const movable = !!row && row.hasAttribute('data-drag');
@@ -1443,6 +1446,66 @@ document.addEventListener('pointerdown', e => {
 });
 document.addEventListener('pointermove', e => { if (drag && drag.pid === e.pointerId) dragMove(e.clientX, e.clientY); });
 document.addEventListener('pointerup', e => { if (drag && drag.pid === e.pointerId) dragEnd(); });
+
+// ---------- a swipe to the right goes back (0.10.1) ----------
+// The owner: «выходить свайпом слева направо, как бы убирая эту страницу». On a screen with «‹ …» at the top
+// (Вечер, Настройки, Копии и данные, a list, a goal …) the page follows the finger to the right; let go past a third
+// of the width, or with a quick flick, and it goes back. It starts anywhere except on a row that has its own swipe
+// (a task: indent), a field, or while a panel is open; from the very left edge it always works. Touch only: with a
+// mouse there is the back button.
+const BACK_EDGE = 24;
+let backSwipe = null;
+const canGoBack = () => !ui.sheet && !$('#back-btn').hidden;
+function backSwipeStart(e) {
+  backSwipe = null;
+  if (e.touches.length !== 1 || !canGoBack() || (drag && drag.active)) return;
+  const p = e.touches[0];
+  const edge = p.clientX < BACK_EDGE;
+  if (!edge && e.target.closest && e.target.closest('[data-swipe], input, textarea, select, [contenteditable]')) return;
+  backSwipe = { x: p.clientX, y: p.clientY, t: Date.now(), on: false, dx: 0 };
+}
+function backSwipeMove(e) {
+  const b = backSwipe;
+  if (!b) return;
+  const p = e.touches[0];
+  const dx = p.clientX - b.x, dy = p.clientY - b.y;
+  if (!b.on) {
+    if ((drag && drag.active) || dx < -10 || (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx))) { backSwipe = null; return; } // scrolling, or a lifted row
+    if (!(dx > 12 && dx > Math.abs(dy) * 1.5)) return;
+    b.on = true;
+    if (drag) dragCancel();
+    endGesture();
+    $('#main').classList.add('swipe-back');
+  }
+  e.preventDefault();
+  b.dx = Math.max(0, dx);
+  const main = $('#main');
+  main.style.transform = `translateX(${b.dx}px)`;
+  main.style.opacity = String(1 - Math.min(0.4, b.dx / window.innerWidth * 0.5));
+}
+function backSwipeEnd(cancelled = false) {
+  const b = backSwipe;
+  backSwipe = null;
+  if (!b || !b.on) return;
+  suppressUntil = Date.now() + 400;
+  const main = $('#main');
+  const w = window.innerWidth;
+  const go = !cancelled && (b.dx > w / 3 || (b.dx > 60 && b.dx / Math.max(1, Date.now() - b.t) > 0.6));
+  main.classList.remove('swipe-back');
+  main.classList.add('swipe-back-anim');
+  main.style.transform = go ? `translateX(${w}px)` : '';
+  main.style.opacity = go ? '0' : '';
+  setTimeout(() => {
+    if (go) goBack();
+    main.classList.remove('swipe-back-anim');
+    main.style.transform = '';
+    main.style.opacity = '';
+  }, go ? 170 : 210);
+}
+document.addEventListener('touchstart', backSwipeStart, { passive: true });
+document.addEventListener('touchmove', backSwipeMove, { passive: false });
+document.addEventListener('touchend', () => backSwipeEnd());
+document.addEventListener('touchcancel', () => backSwipeEnd(true));
 
 // A right click opens the same menu as a long press.
 document.addEventListener('contextmenu', e => {

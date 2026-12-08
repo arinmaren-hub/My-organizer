@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.1 — 2026-12-07 — «Завершить день» on the evening screen, swipe back, no focus ring
+
+Built on 0.10.0. Same address, same storage keys, same data format (schema 7).
+
+- **«Закрыть» on «Вечер» is now «Завершить день» (owner's request).** She pressed «Закрыть» and expected the next day to start. The button now ends the day: the usual question names both days, then the evening closes and «Сегодня» shows the next day. When the day is already finished, there is no button.
+- **Swipe to the right to go back (owner's request).** On every screen with «‹ …» at the top (Вечер, Настройки, Копии и данные, О приложении, a list, a goal), the page follows the finger to the right and goes back past a third of the width or with a quick flick.
+  - A short swipe springs back. On a task, a swipe still indents it, but from the very left edge it always goes back.
+  - On the five main tabs nothing changes.
+  - This is how to leave «Вечер» without ending the day, besides «‹ Сегодня» at the top.
+- **No blue frame around text fields (owner's report: it was cut off at the edges of a panel).** Typing shows the caret. Buttons reached with a keyboard still show their focus frame.
+
 ## 0.10.0 — 2026-12-03 — move tasks by holding them; task groups (optional)
 
 Built on 0.9.3. Same address, same storage keys, **same data format (schema 7)**: nothing is converted. Groups are kept in the settings and on the tasks, so an older version opening the same data keeps them untouched.

@@ -15,8 +15,11 @@ export function renderEvening(doc, ctx) {
   const tomorrow = addDays(today, 1);
   const review = eveningReview(doc, today);
   const s = buildDaySummary(doc, tomorrow, { window: dayWindow(tomorrow, cutoff) });
-  let h = `<section class="card"><div class="line"><h2 class="grow">${esc(t('evening.title', { day: { $day: today } }))}</h2>
-    <button type="button" data-action="evening.close">${esc(t('btn.close'))}</button></div></section>`;
+  // 0.10.1 (owner: «нажимаю «Закрыть», а новый день не начинается» → «переименуем эту кнопку на «Завершить день»»):
+  // the button of the evening is «Завершить день» (the usual question, then «Сегодня» is the next day). Leaving
+  // without ending the day: «‹ Сегодня» at the top, or a swipe to the right. No button once the day is finished.
+  const finish = ctx.finishedEarly ? '' : `<button type="button" class="primary" data-action="evening.finish">${esc(t('day.finish'))}</button>`;
+  let h = `<section class="card" data-evening><div class="line"><h2 class="grow">${esc(t('evening.title', { day: { $day: today } }))}</h2>${finish}</div></section>`;
   const left = review.ask.length + review.quiet.length;
   h += `<section class="card"><h2>${esc(t('evening.reviewTitle', { n: left }))}</h2>${left ? tailsBody(doc, today, { review, part: 'pm' }) : empty(t('review.nothing'))}</section>`;
 

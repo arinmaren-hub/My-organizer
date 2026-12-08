@@ -388,6 +388,104 @@ with sync_playwright() as p:
         s.close()
 
 
+    # =============================================================== 0.10.1: «Завершить день» on «Вечер»; swipe back; no focus ring
+    def touch_swipe(s, x0, y0, dx, dy=0, steps=10):
+        pg = s.pg
+        cdp = pg.context.new_cdp_session(pg)
+        cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': x0, 'y': y0}]})
+        mid = None
+        for i in range(1, steps + 1):
+            cdp.send('Input.dispatchTouchEvent', {'type': 'touchMove', 'touchPoints': [{'x': x0 + dx * i / steps, 'y': y0 + dy * i / steps}]})
+            pg.wait_for_timeout(16)
+            if i == steps // 2: mid = pg.evaluate("getComputedStyle(document.querySelector('#main')).transform")
+        cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+        pg.wait_for_timeout(400); s.tick(1000)
+        return mid
+    def on_evening(pg): return pg.locator('#main [data-evening]').count() == 1
+    def open_evening(s):
+        s.pg.click('#more-btn'); s.wait_sheet(); s.pg.click('#sheet-root [data-action="go"][data-tab="evening"]'); s.pg.wait_for_timeout(60)
+
+    @flow('ru')
+    def evening_finish_flow(lang):
+        L = '[ru] '
+        # the owner's case: the day ends at 03:00, the overview opens by itself after 21:30, and at 00:52
+        # «Закрыть» did not start the next day → the button is now «Завершить день»
+        d = d10(tasks=[task('a', 'Не успела', 'day', '2026-10-09'), task('b', 'Завтрашнее', 'day', '2026-10-10')], cutoff='03:00', evening={"enabled": True, "time": "21:30"})
+        s = Session(lang, data=d, when='2026-10-10T00:52:00+03:00'); pg = s.pg
+        check(L + 'В 00:52 (день до 03:00) вечер открылся сам', on_evening(pg))
+        btns = pg.locator('#main [data-evening] button').all_inner_texts()
+        check(L + 'Кнопка «Вечера» теперь «Завершить день», «Закрыть» больше нет', btns == ['Завершить день'] and pg.locator('#main [data-action="evening.finish"]').count() == 1, str(btns))
+        geo = pg.evaluate("() => { const h = document.querySelector('#main [data-evening] h2').getBoundingClientRect(), b = document.querySelector('#main [data-evening] button').getBoundingClientRect(); return Math.abs(h.top + h.height / 2 - (b.top + b.height / 2)) < 12; }")
+        check(L + 'Заголовок и кнопка — в одну строку', geo)
+        pg.screenshot(path=os.path.join(SHOTS, 'v101-evening.png'))
+        # swiping back
+        card = pg.locator('#main [data-evening]').bounding_box()
+        mid = touch_swipe(s, 150, card['y'] + card['height'] / 2, 40)
+        check(L + 'Короткий свайп вправо: страница сдвигается за пальцем и возвращается на место', mid not in (None, 'none') and on_evening(pg) and pg.evaluate("document.querySelector('#main').style.transform") == '', str(mid))
+        touch_swipe(s, 150, card['y'] + card['height'] / 2, 20, dy=260)
+        check(L + 'Свайп вниз — не «назад»', on_evening(pg))
+        touch_swipe(s, 150, card['y'] + card['height'] / 2, 240)
+        check(L + 'Свайп вправо через полэкрана: выход на «Сегодня», день не завершён', not on_evening(pg) and pg.inner_text('header h1') == 'Пятница' and 'dayFinishedThrough' not in s.device())
+        open_evening(s)
+        row = pg.locator('#main .trow', has_text='Завтрашнее').first.bounding_box()
+        touch_swipe(s, 150, row['y'] + row['height'] / 2, 200)
+        check(L + 'Свайп по самой задаче — это её свайп, а не выход', on_evening(pg))
+        ind = lambda: next(t for t in s.doc()['tasks'] if t['id'] == 'b').get('indent')
+        check(L + 'Свайп по задаче сдвинул её вправо (отступ), как раньше', ind() is True)
+        pg.evaluate("() => { const d = JSON.parse(localStorage.getItem('organizer:data')); for (const t of d.tasks) delete t.indent; localStorage.setItem('organizer:data', JSON.stringify(d)); }")
+        s.reload(); open_evening(s)
+        row = pg.locator('#main .trow', has_text='Завтрашнее').first.bounding_box()
+        touch_swipe(s, 8, row['y'] + row['height'] / 2, 240)
+        check(L + 'От самого левого края — выход даже с задачи', not on_evening(pg))
+        check(L + '…и задача от этого не сдвинулась вправо', ind() is not True)
+        before = pg.inner_text('header h1')
+        touch_swipe(s, 150, 300, 240)
+        check(L + 'На главных вкладках свайп вправо ничего не делает', pg.inner_text('header h1') == before and pg.evaluate("document.querySelector('#main').style.transform") == '')
+        s.go('settings'); pg.wait_for_timeout(60)
+        touch_swipe(s, 150, 300, 240)
+        check(L + 'Из «Настроек» — тоже свайпом', pg.locator('#main input[data-action="groups.toggle"]').count() == 0 and pg.locator('#back-btn').is_hidden())
+        # ending the day from the evening
+        open_evening(s)
+        pg.evaluate('window.__askManual = true')
+        pg.click('#main [data-action="evening.finish"]'); pg.wait_for_timeout(80)
+        txt = pg.inner_text('#sheet-root .sheet') if pg.locator('#sheet-root .sheet-ask').count() else ''
+        check(L + '«Завершить день» спрашивает панелью и называет оба дня', 'пт, 9 окт' in txt and 'сб, 10 окт' in txt, txt[:120])
+        pg.click('#sheet-root [data-action="confirm.ok"]'); pg.wait_for_timeout(80)
+        check(L + 'После «Завершить день»: вечер закрыт, «Сегодня» — суббота', not on_evening(pg) and pg.inner_text('header h1') == 'Суббота' and s.device().get('dayFinishedThrough') == '2026-10-09')
+        check(L + '…и на ней завтрашнее дело', 'Завтрашнее' in pg.inner_text('#today-list'))
+        open_evening(s)
+        check(L + 'Если день уже завершён, кнопки на «Вечере» нет', pg.locator('#main [data-evening] button').count() == 0)
+        pg.click('#back-btn'); pg.wait_for_timeout(60)
+        for theme in ('dark', 'light'):
+            pg.evaluate("m => localStorage.setItem('organizer:appearance', m)", theme)
+            pg.evaluate("() => { const d = JSON.parse(localStorage.getItem('organizer:device') || '{}'); delete d.dayFinishedThrough; localStorage.setItem('organizer:device', JSON.stringify(d)); }")
+            s.reload(); open_evening(s); pg.wait_for_timeout(250)
+            bad = pg.evaluate(CONTRAST_JS)
+            check(L + f'«Вечер» с кнопкой читается ({theme})', pg.locator('#main [data-action="evening.finish"]').count() == 1 and not bad, '; '.join(bad[:3]))
+            pg.click('#back-btn'); pg.wait_for_timeout(60)
+        check(L + 'Нет ошибок страницы', not s.errors, str(s.errors[:2]))
+        s.close()
+
+    @flow('ru')
+    def focus_ring_flow(lang):
+        L = '[ru] '
+        s = Session(lang, data=d10(tasks=[task('a', 'Дело', 'day', '2026-10-09')])); pg = s.pg
+        s.tab('tasks'); pg.click('#main [data-action="nodate.open"]'); s.wait_sheet()
+        pg.focus('#sheet-root textarea[name=text]'); pg.wait_for_timeout(60)
+        ow = pg.evaluate("() => { const c = getComputedStyle(document.activeElement); return [document.activeElement.name, c.outlineStyle, c.outlineWidth]; }")
+        check(L + 'Поле в панели: голубой рамки при вводе нет', ow[0] == 'text' and (ow[1] == 'none' or ow[2] == '0px'), str(ow))
+        pg.screenshot(path=os.path.join(SHOTS, 'v101-nodate-focus.png'))
+        s.close_sheet(); pg.wait_for_timeout(300)
+        s.open_title('Дело'); pg.focus('#sheet-root textarea[name=title]'); pg.wait_for_timeout(60)
+        ow = pg.evaluate("() => { const c = getComputedStyle(document.activeElement); return [c.outlineStyle, c.outlineWidth]; }")
+        check(L + 'Название в редакторе: рамки тоже нет', ow[0] == 'none' or ow[1] == '0px', str(ow))
+        s.close_sheet(); pg.wait_for_timeout(300)
+        pg.keyboard.press('Tab'); pg.keyboard.press('Tab')
+        okb = pg.evaluate("() => { const e = document.activeElement; if (!e || e.tagName !== 'BUTTON') return 'not a button: ' + (e && e.tagName); const c = getComputedStyle(e); return c.outlineStyle !== 'none' && c.outlineWidth !== '0px'; }")
+        check(L + 'У кнопок с клавиатуры рамка фокуса осталась (для доступности)', okb is True, str(okb))
+        check(L + 'Нет ошибок страницы', not s.errors, str(s.errors[:2]))
+        s.close()
+
     # =============================================================== runner
     for fn, langs in FLOWS:
         if os.environ.get('ONLY') and os.environ['ONLY'] not in fn.__name__: continue
