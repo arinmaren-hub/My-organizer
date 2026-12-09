@@ -410,6 +410,8 @@ Built on 0.8.1. Same address, same storage keys, **same data format (schema 7)**
 - **Swipe back** works on every screen that has «‹ …» (touch only; a mouse has the button). It starts anywhere except on a row with its own swipe (tasks: indent), a field, or with a panel open; within 24 px of the left edge it always wins, and a row's own gesture does not start there. The page follows the finger; past a third of the width, or a quick flick, it goes back; otherwise it springs back. It takes over only once the move is clearly sideways, so vertical scrolling is unchanged.
 - **Focus ring:** text fields, text areas and selects have no outline when focused (it was cut off by the panel's edges); buttons and checkboxes keep `:focus-visible` for keyboard use.
 
+**0.10.2 (owner, 2026-12-09): the day of «Новые дела» — a compromise with a tester, no new buttons.** The tester asked for a pop-up calendar and «без даты» when nothing is picked; the owner keeps «Сегодня» first and does not want more buttons. So: tapping the chosen «Сегодня»/«Завтра» again unselects it (= no date); the label «На …» has a transparent `input[type=date]` over it, so a tap opens the system picker (its «Сбросить» = no date; picking today or tomorrow lights that button); a device setting `quickStart: 'none'` (⚙ → «Новые дела» → «Начинать без даты») starts with nothing chosen. Kept in `organizer:device`, not in the data: it is a personal habit of one phone, and old versions are untouched. `ui.quick.mode` = base | tomorrow | date | none replaces `ui.quick.tomorrow`.
+
 ## C. Technical decisions (Phase 0, proposed by Claude — open to review)
 
 ### Code structure

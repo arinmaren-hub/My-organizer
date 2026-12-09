@@ -13,7 +13,11 @@ export const RU10 = {
   'groups.add': 'Новая группа', 'groups.empty': 'В этой группе нет дел.', 'groups.emptyAll': 'Групп пока нет. Нажмите «Новая группа».',
   'groups.addTask': 'Добавить дело', 'groups.more': 'Ещё', 'groups.rename': 'Переименовать', 'groups.delete': 'Удалить группу',
   'groups.deleteTitle': 'Удалить группу «{name}»?', 'groups.deleteText': 'Дела не удаляются: они останутся, просто без группы ({n}).',
-  'groups.deleted': 'Группа удалена. Дела остались.', 'groups.created': 'Группа «{name}» создана.'
+  'groups.deleted': 'Группа удалена. Дела остались.', 'groups.created': 'Группа «{name}» создана.',
+  // 0.10.2: the day in «Новые дела»
+  'quick.noDate': 'Без даты', 'quick.pickAria': 'Выбрать день в календаре',
+  'set.quickTitle': 'Новые дела', 'set.quickNone': 'Начинать без даты',
+  'set.quickHint': 'Тогда сначала не выбраны ни «Сегодня», ни «Завтра», и дело записывается без даты, пока вы не выберете день. Только на этом устройстве.'
 };
 
 export const EN10 = {};

@@ -61,6 +61,17 @@ function eveningSection(ep) {
     </section>`;
 }
 
+// 0.10.2: how «Новые дела» starts — on today (default) or without a date. Kept on this device only.
+function quickSection(ctx) {
+  const none = !!(ctx.store && ctx.store.device().quickStart === 'none');
+  return `
+    <section class="card">
+      <h2>${esc(t('set.quickTitle'))}</h2>
+      <label class="line"><input type="checkbox" data-action="quick.start" ${none ? 'checked' : ''}> <span>${esc(t('set.quickNone'))}</span></label>
+      <p class="muted small">${esc(t('set.quickHint'))}</p>
+    </section>`;
+}
+
 // 0.10.0: task groups, an optional feature (off until switched on here).
 function groupsSection(doc) {
   return `
@@ -75,6 +86,7 @@ export function renderSettings(doc, ctx) {
   return `
     ${daySection(doc.settings.day)}
     ${eveningSection(doc.settings.eveningPreview)}
+    ${quickSection(ctx)}
     ${groupsSection(doc)}
     <section class="card">
       <h2>${esc(t('set.language'))}</h2>

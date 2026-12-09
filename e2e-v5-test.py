@@ -308,7 +308,8 @@ with sync_playwright() as p:
         s.fab()
         foc = pg.evaluate("document.activeElement && document.activeElement.tagName + ':' + document.activeElement.name")
         check(L + '«＋» открывает компактное поле, курсор уже в нём', foc == 'TEXTAREA:text', foc)
-        check(L + 'Лист ввода: нет выбора даты и лишних полей', pg.locator('#sheet-root select, #sheet-root input').count() == 0 and pg.locator('#sheet-root textarea').count() == 1)
+        # since 0.10.2 the line «На …» itself is a date field (the phone's calendar opens on a tap); nothing else
+        check(L + 'Лист ввода: нет лишних полей (только поле даты под строкой «На …», с 0.10.2)', pg.locator('#sheet-root select, #sheet-root input:not(.quick-pick)').count() == 0 and pg.locator('#sheet-root .quick-pick').count() <= 1 and pg.locator('#sheet-root textarea').count() == 1)
         check(L + 'Лист ввода: показано, на какой день пойдут дела', ('9 окт' in pg.inner_text('#sheet-root') if lang == 'ru' else '9 Oct' in pg.inner_text('#sheet-root')), pg.inner_text('#sheet-root'))
         text = ('купить молоко завтра\nсдать отчёт до пятницы\n\n   просто дело  \n' if lang == 'ru' else 'buy milk tomorrow\nsubmit report by friday\n\n   plain thing  \n')
         pg.fill('#sheet-root textarea', text)

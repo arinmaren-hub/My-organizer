@@ -1,4 +1,4 @@
-# Мой органайзер — version 0.10.1
+# Мой органайзер — version 0.10.2
 
 A personal organizer that runs entirely on your iPhone or iPad: tasks, events, projects and lists.
 No account, no cloud, no AI. Your data stays on the device; you keep backups yourself.
@@ -87,6 +87,7 @@ Looking and ticking are the default; changing things appears only when you ask (
 - **Questions** («Удалить?», «Завершить день» …) open as a panel of the app at the bottom, not as a phone window (0.9.3).
 - **Вечер** — the button at the top is «Завершить день»: the next day becomes «Сегодня» (0.10.1).
 - **Back by swiping** — on any screen with «‹ …» at the top, swipe to the right to go back (0.10.1).
+- **Новые дела: the day** — tap the chosen «Сегодня»/«Завтра» again for no date; tap «На …» to pick any day in the phone's calendar; ⚙ → «Настройки» → «Начинать без даты» (this device only) (0.10.2).
 - **Цели** — bigger plans with a note (ideas, books, links) and steps in order. Tick a step and the next one becomes «следующий шаг». Steps have no dates and never become «хвосты»; a goal can be paused. «···» in a goal: rename, note, pause, goal reached, delete.
 - **Списки** — **Купить** (made automatically from home items that ran out), **Дом** (what you have at home: Есть / Заканчивается / Закончилось), and your lists with categories and templates (Supermarket, Suitcase Packing, your own). Management is in a list's «···».
 - **⚙ (gear) at the top right of Сегодня** — Вечер, Настройки (your day, evening overview), Копии и данные (backups, restore, automatic copies, deleted items), О приложении, «Завершить день», language (Русский / English) and appearance (Светлое / Тёмное / Как в системе). Language is chosen by hand and never follows the phone's language. «Прогресс» (projects) is hidden; it shows up here only if you already have projects.
@@ -100,7 +101,7 @@ Something went wrong after an import or an update? **⚙ → Копии и да�
 
 ## 5. Publishing a new version (for whoever changes the code)
 
-0. **Updating an existing installation (0.9.x → 0.10.1, and older):** first save a backup (⚙ → «Копии и данные» → «Сохранить копию»). Upload the files to the **same repository, same names** (do not change the address) — see `CHANGESET.md` for the exact list, for the *changed-only* package, and for what to delete. **Upload `sw.js` last** (or all files in one commit): installed copies update when they see the new `sw.js`. Open the installed app → «Доступна новая версия» → «Обновить». 0.8.0 moves the data format to schema 7 (0.7.0 used 6): the data is converted automatically on the first start, and the exact previous data is kept as a copy in «Копии и данные → Автокопии» («перед обновлением формата данных»). A window still running the old version becomes read-only and writes nothing.
+0. **Updating an existing installation (0.9.x → 0.10.2, and older):** first save a backup (⚙ → «Копии и данные» → «Сохранить копию»). Upload the files to the **same repository, same names** (do not change the address) — see `CHANGESET.md` for the exact list, for the *changed-only* package, and for what to delete. **Upload `sw.js` last** (or all files in one commit): installed copies update when they see the new `sw.js`. Open the installed app → «Доступна новая версия» → «Обновить». 0.8.0 moves the data format to schema 7 (0.7.0 used 6): the data is converted automatically on the first start, and the exact previous data is kept as a copy in «Копии и данные → Автокопии» («перед обновлением формата данных»). A window still running the old version becomes read-only and writes nothing.
 1. Change the files. Follow `DECISIONS.md` sections E, F (data preservation) and G (privacy).
 2. Set the same new version in `version.js` (`APP_VERSION`) and `sw.js` (`VERSION`). New file? Add it to `ASSETS` in `sw.js`.
 3. Run the release gate (`TESTING.md`, section 6): `tests.html` all green, and `e2e-v6-test.py`, `e2e-v5-test.py`, `e2e-test.py`, `privacy-test.py`, `upgrade-test.py` (from every earlier version) all passing. **If a migration or isolation test fails, do not publish.**

@@ -27,7 +27,7 @@ import { renderGoals, goalsRoute } from './view-goals.js';
 import { renderData, renderAbout } from './view-data.js';
 import { renderSettings } from './view-settings.js';
 import { renderOnboarding } from './view-onboarding.js';
-import { renderSheet } from './view-sheets.js';
+import { renderSheet, quickDayOf } from './view-sheets.js';
 import { searchResultsHtml } from './view-search.js';
 import { renderCleanup, backupSaved } from './view-cleanup.js';
 import { findCleanup, readState as readCleanupState, reminderDue, POSTPONE_DAYS } from './cleanup.js';
@@ -51,7 +51,7 @@ const ui = {
   list: null,           // route inside «Списки» (view-lists.js)
   goal: null,           // route inside «Цели»: null = the index, or the id of the open goal (view-goals.js)
   sheet: null,          // the open bottom sheet: { type, ... } (view-sheets.js)
-  quick: { text: '', ask: null, tomorrow: false }, // fast-entry draft survives redraws; ask = a line waiting for «задача или событие?»;
+  quick: { text: '', ask: null, mode: 'base', date: null }, // fast-entry draft survives redraws; ask = a line waiting for «задача или событие?»;
                                                   // tomorrow (0.8.0) = «Завтра» chosen for lines that name no day
   quickDate: '',        // the day fast entry writes to (planning day on Today/Tasks, selected date in Calendar)
   tplEdit: null,
@@ -533,15 +533,35 @@ const whenText = spec => (spec.kind === 'week' ? t('plan.week', { day: { $day: s
 // ---------- fast entry ----------
 
 // A day for the lines that name none: the planning day (Today, Tasks) or the selected date (Calendar);
-// with «Завтра» switched on (0.8.0, only offered when that day is today) the day after the planning day.
-const quickDay = () => (ui.quick.tomorrow && ui.quickDate === ui.today ? addDays(ui.today, 1) : ui.quickDate);
-const quickDefaults = () => ({ kind: 'day', date: quickDay() });
+// «Завтра» (0.8.0, only offered when that day is today) the day after; 0.10.2: a day picked in the phone's
+// calendar, or none at all («Без даты»: the lines go to «Задачи» → «Без даты»).
+const quickDay = () => quickDayOf(ui.quick.mode, ui.quickDate, ui.quick.date);
+const quickDefaults = () => (ui.quick.mode === 'none' ? { kind: 'none', date: null } : { kind: 'day', date: quickDay() });
 
 function openQuick(date) {
   ui.quickDate = date;
   ui.quick.ask = null;
-  ui.quick.tomorrow = false; // every time it starts on «Сегодня» (owner's choice)
+  // every time it starts on «Сегодня» (owner's choice); 0.10.2: or without a date, if this device says so in ⚙
+  ui.quick.mode = date === ui.today && store.device().quickStart === 'none' ? 'none' : 'base';
+  ui.quick.date = null;
   openSheet({ type: 'quick', date });
+}
+
+// The day controls changed in place, so the sheet does not slide in again and the typing goes on.
+function syncQuickDay(el) {
+  const form = el.closest('form');
+  if (!form || ui.quick.ask) { ui.quick.ask = null; render(); focusSheetField(); return; }
+  for (const b of form.querySelectorAll('[data-action="quick.day"]')) {
+    const on = b.dataset.v === ui.quick.mode;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+  }
+  const day = quickDay();
+  const lab = form.querySelector('.quick-to-text');
+  if (lab) lab.textContent = day ? t('quick.to', { day: { $day: day } }) : t('quick.noDate');
+  const pick = form.querySelector('[data-action="quick.pick"]');
+  if (pick && pick !== el) pick.value = day || ui.today;
+  lastSheetHtml = renderSheet(store.doc, makeCtx());
 }
 
 // Adds every line that is ready; stops at the first line with a time and asks
@@ -582,7 +602,7 @@ function quickAnswer(how) {
     done = A.addEventFromSpec(store, spec);
     if (done) { if (spec.repeat) repeatNotice(spec); else store.notify('info', 'quick.eventAdded', { title: spec.title, when: whenText(spec) }); }
   } else {
-    done = A.addTaskSpecs(store, [{ title: spec.raw, kind: 'day', date: quickDay() || ui.today, time: null, deadline: null }]);
+    done = A.addTaskSpecs(store, [{ title: spec.raw, ...quickDefaults(), time: null, deadline: null }]);
   }
   if (!done) return;
   ui.quick.text = ui.quick.text.split('\n').slice(1).join('\n');
@@ -923,16 +943,12 @@ const CLICK = {
   'onboarding.skip': () => A.skipOnboarding(store),
 
   // quick entry
-  // «Сегодня / Завтра» (0.8.0): changed in place, so the sheet does not slide in again and the typing goes on.
+  // «Сегодня / Завтра» (0.8.0); 0.10.2: tapping the chosen one again means «без даты».
   'quick.day': el => {
-    ui.quick.tomorrow = !!el.dataset.v;
-    const form = el.closest('form');
-    if (form && !ui.quick.ask) {
-      for (const b of form.querySelectorAll('[data-action="quick.day"]')) { const on = !!b.dataset.v === ui.quick.tomorrow; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
-      const lab = form.querySelector('.quick-to');
-      if (lab) lab.textContent = t('quick.to', { day: { $day: quickDay() } });
-      lastSheetHtml = renderSheet(store.doc, makeCtx());
-    } else { ui.quick.ask = null; render(); }
+    const v = el.dataset.v === 'tomorrow' ? 'tomorrow' : 'base';
+    ui.quick.mode = ui.quick.mode === v ? 'none' : v;
+    ui.quick.date = null;
+    syncQuickDay(el);
     focusSheetField();
   },
   'quick.asTask': () => quickAnswer('task'),
@@ -1056,6 +1072,16 @@ const CHANGE = {
   'rule.freq': el => { for (const f of el.form.querySelectorAll('[data-freq]')) f.hidden = !f.dataset.freq.split(' ').includes(el.value); },
   'repeat.chip': el => { const r = el.form.querySelector('input[name=preset][value=days]'); if (r) r.checked = true; },
   'groups.toggle': el => A.setGroupsEnabled(store, el.checked),
+  // 0.10.2: a day picked in the phone's calendar («Сбросить» there means «без даты»)
+  'quick.pick': el => {
+    const v = el.value;
+    if (!v) { ui.quick.mode = 'none'; ui.quick.date = null; }
+    else if (v === ui.quickDate) { ui.quick.mode = 'base'; ui.quick.date = null; }
+    else if (v === addDays(ui.quickDate, 1) && ui.quickDate === ui.today) { ui.quick.mode = 'tomorrow'; ui.quick.date = null; }
+    else { ui.quick.mode = 'date'; ui.quick.date = v; }
+    syncQuickDay(el);
+  },
+  'quick.start': el => { store.setDevice({ quickStart: el.checked ? 'none' : 'today' }); render(); },
   'edit.group': el => {
     const box = el.form.querySelector('[data-newgroup]');
     if (!box) return;

@@ -59,9 +59,11 @@ function quickSheet(doc, ctx, s) {
   const q = ctx.ui.quick;
   // 0.8.0: «Сегодня / Завтра» for the lines that name no day — offered when the box adds to today (not from another
   // calendar date). It starts on «Сегодня» every time; a day written in the line itself still wins.
+  // 0.10.2 (a compromise with a tester, no new buttons): tapping the chosen one again leaves the lines without a
+  // date; the line «На …» opens the phone's calendar for any day; ⚙ can make «без даты» the start (per device).
   const switchable = s.date === ctx.today;
-  const tm = switchable && !!q.tomorrow;
-  const day = tm ? addDays(s.date, 1) : s.date;
+  const mode = q.mode || 'base';
+  const day = quickDayOf(mode, s.date, q.date);
   let ask = '';
   if (q.ask) {
     const a = q.ask;
@@ -77,13 +79,31 @@ function quickSheet(doc, ctx, s) {
   return sheet(t('quick.title'), `${ask}
     <form data-form="task.quickAdd" autocomplete="off">
       <textarea name="text" rows="4" data-focus placeholder="${esc(t('quick.placeholder'))}" aria-label="${esc(t('quick.title'))}" enterkeyhint="enter" autocapitalize="sentences">${esc(q.text)}</textarea>
-      ${switchable ? `<p class="muted small quick-to">${esc(t('quick.to', { day: { $day: day } }))}</p>
+      ${switchable ? `${quickDayLabel(day, ctx.today)}
       <div class="line"><div class="seg" role="group" aria-label="${esc(t('quick.dayAria'))}">
-          <button type="button" data-action="quick.day" data-v=""${tm ? '' : ' class="on"'} aria-pressed="${!tm}">${esc(t('quick.today'))}</button><button type="button" data-action="quick.day" data-v="1"${tm ? ' class="on"' : ''} aria-pressed="${tm}">${esc(t('quick.tomorrow'))}</button></div>
+          ${quickDayButton('base', mode, t('quick.today'))}${quickDayButton('tomorrow', mode, t('quick.tomorrow'))}</div>
         <button type="submit" class="primary push">${esc(t('btn.add'))}</button></div>`
-      : `<div class="line"><span class="muted small grow quick-to">${esc(t('quick.to', { day: { $day: day } }))}</span>
+      : `<div class="line"><span class="grow">${quickDayLabel(day, ctx.today)}</span>
         <button type="submit" class="primary">${esc(t('btn.add'))}</button></div>`}
     </form>`, 'sheet-quick');
+}
+
+// 0.10.2: the day of «Новые дела»: 'base' (today, or the date opened from the Calendar), 'tomorrow', 'date' (picked
+// in the phone's calendar) or 'none' (no date). Shared with app.js so both always agree.
+export function quickDayOf(mode, base, picked) {
+  if (mode === 'none') return null;
+  if (mode === 'tomorrow') return addDays(base, 1);
+  if (mode === 'date' && picked) return picked;
+  return base;
+}
+// «На пт, 9 окт» / «Без даты»: tapping it opens the phone's calendar (a transparent date field over the text).
+export function quickDayLabel(day, today) {
+  return `<div class="muted small quick-to"><span class="quick-to-text">${esc(day ? t('quick.to', { day: { $day: day } }) : t('quick.noDate'))}</span>${ICONS.calendar}
+    <input type="date" class="quick-pick" data-action="quick.pick" value="${esc(day || today)}" aria-label="${esc(t('quick.pickAria'))}"></div>`;
+}
+export function quickDayButton(v, mode, label) {
+  const on = mode === v;
+  return `<button type="button" data-action="quick.day" data-v="${v}"${on ? ' class="on"' : ''} aria-pressed="${on}">${esc(label)}</button>`;
 }
 
 // ---------- row menus ----------

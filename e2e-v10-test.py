@@ -486,6 +486,81 @@ with sync_playwright() as p:
         check(L + 'Нет ошибок страницы', not s.errors, str(s.errors[:2]))
         s.close()
 
+    # =============================================================== 0.10.2: the day of «Новые дела»
+    def cal_day(s, date):
+        s.pg.click(f'#main [data-action="cal.select"][data-date="{date}"]'); s.pg.wait_for_timeout(40)
+    @flow('ru')
+    def quick_day_flow(lang):
+        L = '[ru] '
+        s = Session(lang, data=d10(tasks=[])); pg = s.pg
+        lab = lambda: pg.inner_text('#sheet-root .quick-to-text')
+        on = lambda: pg.locator('#sheet-root [data-action="quick.day"].on').all_inner_texts()
+        plan = lambda title: s.tasks(title)[0]['plan']
+        add = lambda: pg.click('#sheet-root form[data-form="task.quickAdd"] button[type=submit]')
+        s.fab()
+        check(L + 'По умолчанию — как раньше: «Сегодня» выбрано, «На пт, 9 окт»', on() == ['Сегодня'] and lab() == 'На пт, 9 окт', f'{on()} {lab()}')
+        check(L + 'Кнопок не прибавилось: «Сегодня», «Завтра» и «Добавить»', pg.locator('#sheet-root form[data-form="task.quickAdd"] button').count() == 3)
+        pg.click('#sheet-root [data-action="quick.day"][data-v="base"]')
+        check(L + 'Ещё раз на «Сегодня» — ничего не выбрано, «Без даты»', on() == [] and lab() == 'Без даты', f'{on()} {lab()}')
+        pg.fill('#sheet-root textarea[name=text]', 'Идея для курсовой'); add(); pg.wait_for_timeout(80)
+        check(L + 'Дело записано без даты', plan('Идея для курсовой') == {'kind': 'none', 'date': None}, str(plan('Идея для курсовой')))
+        s.fab()
+        check(L + 'Открыла снова — опять «Сегодня»', on() == ['Сегодня'])
+        pg.click('#sheet-root [data-action="quick.day"][data-v="tomorrow"]')
+        check(L + '«Завтра» — «На сб, 10 окт»', on() == ['Завтра'] and lab() == 'На сб, 10 окт')
+        pg.click('#sheet-root [data-action="quick.day"][data-v="tomorrow"]')
+        check(L + 'Ещё раз на «Завтра» — «Без даты»', on() == [] and lab() == 'Без даты')
+        pg.fill('#sheet-root textarea[name=text]', 'Купить хлеб завтра'); add(); pg.wait_for_timeout(80)
+        check(L + 'День, написанный в строке, по-прежнему главнее', plan('Купить хлеб') == {'kind': 'day', 'date': '2026-10-10'}, str(s.tasks('Купить хлеб')[:1]))
+        s.fab()
+        geo = pg.evaluate("""() => { const p = document.querySelector('#sheet-root .quick-pick').getBoundingClientRect(), l = document.querySelector('#sheet-root .quick-to-text').getBoundingClientRect();
+            return { covers: p.left <= l.left + 1 && p.right >= l.right - 1 && p.top <= l.top + 1 && p.bottom >= l.bottom - 1, h: p.height, type: document.querySelector('#sheet-root .quick-pick').type }; }""")
+        check(L + 'Строка «На …» — это поле даты поверх текста (по нажатию открывается календарь телефона)', geo['covers'] and geo['h'] >= 30 and geo['type'] == 'date', str(geo))
+        pg.fill('#sheet-root .quick-pick', '2026-10-14'); pg.wait_for_timeout(60)
+        check(L + 'Выбран день в календаре: «На ср, 14 окт», кнопки не выбраны', lab() == 'На ср, 14 окт' and on() == [], f'{on()} {lab()}')
+        pg.fill('#sheet-root textarea[name=text]', 'Сдать эссе'); add(); pg.wait_for_timeout(80)
+        check(L + 'Дело на 14 октября', plan('Сдать эссе') == {'kind': 'day', 'date': '2026-10-14'})
+        s.fab(); pg.fill('#sheet-root .quick-pick', '2026-10-10'); pg.wait_for_timeout(60)
+        check(L + 'Выбрала в календаре завтрашний день — подсвечено «Завтра»', on() == ['Завтра'] and lab() == 'На сб, 10 окт')
+        pg.fill('#sheet-root .quick-pick', ''); pg.wait_for_timeout(60)
+        check(L + '«Сбросить» в календаре — «Без даты»', on() == [] and lab() == 'Без даты')
+        pg.click('#sheet-root [data-action="quick.day"][data-v="base"]')
+        check(L + 'И снова «Сегодня»', on() == ['Сегодня'] and lab() == 'На пт, 9 окт' and pg.input_value('#sheet-root .quick-pick') == '2026-10-09')
+        # a line with a time asks «задача или событие?»; «как текст» follows the chosen day
+        pg.click('#sheet-root [data-action="quick.day"][data-v="base"]')
+        pg.fill('#sheet-root textarea[name=text]', 'Позвонить в 15:00'); add(); pg.wait_for_timeout(80)
+        if pg.locator('#sheet-root [data-action="quick.asText"]').count():
+            pg.click('#sheet-root [data-action="quick.asText"]'); pg.wait_for_timeout(80)
+        check(L + 'Строка со временем «как текст» при «Без даты» — без даты', plan('Позвонить в 15:00') == {'kind': 'none', 'date': None}, str(s.tasks('Позвонить')[:1]))
+        for theme in ('dark', 'light'):
+            pg.evaluate("m => localStorage.setItem('organizer:appearance', m)", theme); s.reload(); s.fab(); pg.wait_for_timeout(250)
+            bad = pg.evaluate(CONTRAST_JS)
+            over = pg.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
+            check(L + f'«Новые дела» читаются и помещаются ({theme})', not bad and not over, '; '.join(bad[:3]))
+            pg.screenshot(path=os.path.join(SHOTS, f'v102-quick-{theme}.png'))
+            s.close_sheet(); pg.wait_for_timeout(300)
+        # ⚙: start without a date (this device only)
+        s.go('settings'); pg.wait_for_timeout(60)
+        check(L + 'В «Настройках» есть «Новые дела → Начинать без даты», выключено', pg.locator('#main input[data-action="quick.start"]').count() == 1 and not pg.is_checked('#main input[data-action="quick.start"]'))
+        before = s.doc()['settings']
+        pg.check('#main input[data-action="quick.start"]'); pg.wait_for_timeout(60)
+        check(L + 'Сохранено на этом устройстве, в данных ничего не поменялось', s.device().get('quickStart') == 'none' and s.doc()['settings'] == before)
+        s.back(); s.fab()
+        check(L + 'Теперь «Новые дела» начинаются без даты', on() == [] and lab() == 'Без даты')
+        pg.fill('#sheet-root textarea[name=text]', 'Мысль'); add(); pg.wait_for_timeout(80)
+        check(L + '…и дело без даты', plan('Мысль') == {'kind': 'none', 'date': None})
+        s.fab(); pg.click('#sheet-root [data-action="quick.day"][data-v="base"]')
+        check(L + 'Нажала «Сегодня» — на сегодня', on() == ['Сегодня'] and lab() == 'На пт, 9 окт')
+        s.close_sheet(); pg.wait_for_timeout(300)
+        s.tab('calendar'); cal_day(s, '2026-10-12'); s.fab()
+        check(L + 'Из календаря на другой день — сразу этот день, без переключателя', lab() == 'На пн, 12 окт' and pg.locator('#sheet-root [data-action="quick.day"]').count() == 0)
+        pg.fill('#sheet-root .quick-pick', '2026-10-13'); pg.wait_for_timeout(60)
+        check(L + '…и его тоже можно поменять в календаре', lab() == 'На вт, 13 окт')
+        pg.fill('#sheet-root textarea[name=text]', 'Купить краски'); add(); pg.wait_for_timeout(80)
+        check(L + 'Дело на 13 октября', plan('Купить краски') == {'kind': 'day', 'date': '2026-10-13'})
+        check(L + 'Нет ошибок страницы', not s.errors, str(s.errors[:2]))
+        s.close()
+
     # =============================================================== runner
     for fn, langs in FLOWS:
         if os.environ.get('ONLY') and os.environ['ONLY'] not in fn.__name__: continue

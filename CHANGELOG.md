@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.2 — 2026-12-09 — the day of «Новые дела»: no date, any date (no new buttons)
+
+Built on 0.10.1. Same address, same storage keys, same data format (schema 7).
+
+A compromise between the owner («не люблю много кнопок», «Сегодня» first) and a tester (a calendar to pick a date, and «без даты» when nothing is chosen):
+
+- **Nothing changes by default.** «Сегодня / Завтра», starting on «Сегодня».
+- **Tap the chosen button again:** nothing is chosen, the line above says «Без даты», and the tasks go to «Задачи» → «Без даты».
+- **Tap «На пт, 9 окт»** (now with a small calendar mark and a dotted underline): the phone's own calendar opens, and any day can be picked. «Сбросить» there means «без даты». Picking tomorrow lights «Завтра».
+- **⚙ → «Настройки» → «Новые дела» → «Начинать без даты»:** for whoever prefers it, nothing is chosen at first. Kept on this device only (not in the data or backups).
+- A day written in the line itself still wins. «Как текст» for a line with a time follows the chosen day. From the Calendar on another date, the line shows that day and can be changed the same way.
+
 ## 0.10.1 — 2026-12-07 — «Завершить день» on the evening screen, swipe back, no focus ring
 
 Built on 0.10.0. Same address, same storage keys, same data format (schema 7).
